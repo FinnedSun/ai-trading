@@ -83,6 +83,11 @@ def _append_log(log_path: Path, record: dict[str, Any]) -> None:
         fh.write(json.dumps(record, default=str) + "\n")
 
 
+def _position_ticket(pos: dict[str, Any]) -> str:
+    """Return the position ticket from MT5 MCP records (field is position_id on Finex)."""
+    return str(pos.get("position_id") or pos.get("ticket") or pos.get("position_ticket") or "")
+
+
 def _round_lot(raw_lots: float, min_lot: float, lot_step: float) -> tuple[float, bool]:
     if raw_lots < min_lot:
         return min_lot, True
@@ -157,7 +162,7 @@ def run_demo_cycle(
             closed_tickets: list[str] = []
             if execute:
                 for pos in client.get_open_positions(cfg.symbol):
-                    ticket = str(pos.get("ticket") or pos.get("position_ticket") or "")
+                    ticket = _position_ticket(pos)
                     if ticket:
                         client.close_position(cfg.symbol, ticket)
                         closed_tickets.append(ticket)
@@ -173,7 +178,7 @@ def run_demo_cycle(
     open_positions = client.get_open_positions(cfg.symbol)
     if len(open_positions) >= risk.max_open_positions:
         pos = open_positions[0]
-        pos_time_raw = pos.get("time") or pos.get("open_time")
+        pos_time_raw = pos.get("create_time") or pos.get("time") or pos.get("open_time")
         if pos_time_raw:
             pos_srv = pd.Timestamp(pos_time_raw)
             if pos_srv.tzinfo is None:
@@ -182,7 +187,7 @@ def run_demo_cycle(
                 pos_utc = pos_srv.tz_convert("UTC")
             age_hours = (utc_now - pos_utc).total_seconds() / 3600.0
             if age_hours >= cfg.max_holding_bars:
-                ticket = str(pos.get("ticket") or pos.get("position_ticket") or "")
+                ticket = _position_ticket(pos)
                 if execute and ticket:
                     client.close_position(cfg.symbol, ticket)
                     return _finish("CLOSE_TIMEOUT", closed_ticket=ticket, age_hours=age_hours)

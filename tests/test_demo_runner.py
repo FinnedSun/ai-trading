@@ -238,6 +238,26 @@ def test_forming_bar_dropped_idempotency_and_execute_flow(tmp_path: Path):
     client3.send_market_order.assert_called_once()
 
 
+def test_timeout_closes_position_using_real_mt5_field_names(tmp_path: Path):
+    # Real Finex MCP records use position_id / create_time (server time, UTC+2).
+    client = _make_mock_client(
+        open_positions=[
+            {"position_id": "565034608", "symbol": "XAUUSD", "create_time": "2026-09-29T10:00:00"},
+        ],
+    )
+    res = run_demo_cycle(
+        client=client,
+        model=_DummyModel(1),
+        cfg=DemoBotConfig(),
+        risk=RiskConfig(risk_per_trade_pct=0.005),
+        state_path=tmp_path / "state.json",
+        log_path=tmp_path / "log.jsonl",
+        execute=True,
+    )
+    assert res["action"] == "CLOSE_TIMEOUT"
+    client.close_position.assert_called_once_with("XAUUSD", "565034608")
+
+
 def test_dry_run_handles_mcp_trading_disabled_gracefully(tmp_path: Path):
     client = _make_mock_client(balance=1000.0, equity=1000.0, margin_free=1000.0)
     client.check_market_order.side_effect = RuntimeError("Tool 'trade_check_market_order' trading is not permitted")
