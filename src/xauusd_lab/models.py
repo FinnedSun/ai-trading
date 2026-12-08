@@ -1,0 +1,329 @@
+"""Candidate strategies and purged walk-forward evaluator."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, Protocol, runtime_checkable
+
+import numpy as np
+import pandas as pd
+from lightgbm import LGBMClassifier
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import TimeSeriesSplit
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
+from xgboost import XGBClassifier
+
+from xauusd_lab.backtester import compute_metrics, simulate_strategy
+from xauusd_lab.config import FinexBrokerProfile, RiskConfig
+
+
+@runtime_checkable
+class CandidateStrategy(Protocol):
+    """Protocol implemented by all rule-based and ML candidate strategies."""
+
+    name: str
+
+    def fit(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        sample_weight: pd.Series | np.ndarray | None = None,
+    ) -> CandidateStrategy:
+        """Fit strategy state on training fold data."""
+
+    def predict_signals(self, X: pd.DataFrame) -> pd.Series:
+        """Return trading signals in {-1, 0, 1} indexed by ``X.index``."""
+
+
+class BaselineTrendStrategy:
+    """Causal trend-following baseline using EMA spread, ADX, and DI spread."""
+
+    name: str = "baseline_trend"
+
+    def __init__(self, adx_threshold: float = 20.0) -> None:
+        self.adx_threshold = adx_threshold
+
+    def fit(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        sample_weight: pd.Series | np.ndarray | None = None,
+    ) -> BaselineTrendStrategy:
+        return self
+
+    def predict_signals(self, X: pd.DataFrame) -> pd.Series:
+        long_cond = (
+            (X["ema_trend"] > 0.0)
+            & (X["adx_14"] >= self.adx_threshold)
+            & (X["di_diff_14"] > 0.0)
+        )
+        short_cond = (
+            (X["ema_trend"] < 0.0)
+            & (X["adx_14"] >= self.adx_threshold)
+            & (X["di_diff_14"] < 0.0)
+        )
+        signals = np.where(long_cond, 1, np.where(short_cond, -1, 0))
+        return pd.Series(signals, index=X.index, dtype=int)
+
+
+class BaselineMeanReversionStrategy:
+    """Causal mean-reversion baseline using Bollinger z-score and RSI."""
+
+    name: str = "baseline_mean_reversion"
+
+    def __init__(
+        self,
+        bb_z_threshold: float = 1.5,
+        rsi_low: float = 35.0,
+        rsi_high: float = 65.0,
+    ) -> None:
+        self.bb_z_threshold = bb_z_threshold
+        self.rsi_low = rsi_low
+        self.rsi_high = rsi_high
+
+    def fit(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        sample_weight: pd.Series | np.ndarray | None = None,
+    ) -> BaselineMeanReversionStrategy:
+        return self
+
+    def predict_signals(self, X: pd.DataFrame) -> pd.Series:
+        long_cond = (X["bb_z_20"] <= -self.bb_z_threshold) & (X["rsi_14"] <= self.rsi_low)
+        short_cond = (X["bb_z_20"] >= self.bb_z_threshold) & (X["rsi_14"] >= self.rsi_high)
+        signals = np.where(long_cond, 1, np.where(short_cond, -1, 0))
+        return pd.Series(signals, index=X.index, dtype=int)
+
+
+class _BaseBinaryMLStrategy:
+    """Shared Pipeline(StandardScaler -> Classifier) wrapper with single-class guard."""
+
+    name: str = "base_ml"
+
+    def __init__(self, estimator: Any, prob_threshold: float = 0.50) -> None:
+        self.prob_threshold = prob_threshold
+        self.pipeline = Pipeline([("scaler", StandardScaler()), ("clf", estimator)])
+        self._constant_class: int | None = None
+
+    def fit(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        sample_weight: pd.Series | np.ndarray | None = None,
+    ) -> _BaseBinaryMLStrategy:
+        y_arr = np.asarray(y_train, dtype=int)
+        unique_classes = np.unique(y_arr)
+        if len(unique_classes) < 2:
+            self._constant_class = int(unique_classes[0]) if len(unique_classes) == 1 else 0
+            return self
+
+        self._constant_class = None
+        fit_params: dict[str, Any] = {}
+        if sample_weight is not None:
+            fit_params["clf__sample_weight"] = np.asarray(sample_weight, dtype=float)
+        self.pipeline.fit(X_train, y_arr, **fit_params)
+        return self
+
+    def predict_signals(self, X: pd.DataFrame) -> pd.Series:
+        if X.empty:
+            return pd.Series(dtype=int, index=X.index)
+        if self._constant_class is not None:
+            val = 1 if self._constant_class == 1 and 1.0 >= self.prob_threshold else 0
+            return pd.Series(val, index=X.index, dtype=int)
+
+        probs = self.pipeline.predict_proba(X)[:, 1]
+        signals = np.where(probs >= self.prob_threshold, 1, 0)
+        return pd.Series(signals, index=X.index, dtype=int)
+
+
+class LightGBMStrategy(_BaseBinaryMLStrategy):
+    """LightGBM binary classifier inside an anti-leakage sklearn Pipeline."""
+
+    name: str = "lightgbm"
+
+    def __init__(self, prob_threshold: float = 0.50, random_state: int = 42) -> None:
+        clf = LGBMClassifier(
+            n_estimators=100,
+            learning_rate=0.05,
+            num_leaves=15,
+            min_child_samples=10,
+            random_state=random_state,
+            verbosity=-1,
+        )
+        super().__init__(estimator=clf, prob_threshold=prob_threshold)
+
+
+class XGBoostStrategy(_BaseBinaryMLStrategy):
+    """XGBoost binary classifier inside an anti-leakage sklearn Pipeline."""
+
+    name: str = "xgboost"
+
+    def __init__(self, prob_threshold: float = 0.50, random_state: int = 42) -> None:
+        clf = XGBClassifier(
+            n_estimators=100,
+            learning_rate=0.05,
+            max_depth=4,
+            eval_metric="logloss",
+            random_state=random_state,
+            n_jobs=1,
+        )
+        super().__init__(estimator=clf, prob_threshold=prob_threshold)
+
+
+class MetaLabelingStrategy:
+    """Two-stage meta-labeling: primary signal generator + Pipeline(StandardScaler, LogisticRegression)."""
+
+    name: str = "meta_labeling"
+
+    def __init__(
+        self,
+        primary: CandidateStrategy | None = None,
+        meta_threshold: float = 0.50,
+        random_state: int = 42,
+    ) -> None:
+        self.primary: CandidateStrategy = primary if primary is not None else BaselineTrendStrategy()
+        self.meta_threshold = meta_threshold
+        self.pipeline = Pipeline(
+            [
+                ("scaler", StandardScaler()),
+                ("clf", LogisticRegression(max_iter=1000, random_state=random_state)),
+            ]
+        )
+        self._constant_class: int | None = None
+
+    def fit(
+        self,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        sample_weight: pd.Series | np.ndarray | None = None,
+    ) -> MetaLabelingStrategy:
+        self.primary.fit(X_train, y_train, sample_weight=sample_weight)
+        primary_sig = self.primary.predict_signals(X_train).reindex(X_train.index).fillna(0).astype(int)
+        X_meta = X_train.assign(_primary_signal=primary_sig.astype(float))
+
+        active_mask = primary_sig != 0
+        y_series = pd.Series(y_train, index=X_train.index, dtype=int)
+        weights_arr = np.asarray(sample_weight, dtype=float) if sample_weight is not None else None
+
+        if int(active_mask.sum()) >= 10 and y_series.loc[active_mask].nunique() >= 2:
+            X_fit = X_meta.loc[active_mask]
+            y_fit = y_series.loc[active_mask].to_numpy(dtype=int)
+            w_fit = weights_arr[active_mask.to_numpy()] if weights_arr is not None else None
+        elif y_series.nunique() >= 2:
+            X_fit = X_meta
+            y_fit = y_series.to_numpy(dtype=int)
+            w_fit = weights_arr
+        else:
+            self._constant_class = int(y_series.iloc[0]) if len(y_series) > 0 else 0
+            return self
+
+        self._constant_class = None
+        fit_params: dict[str, Any] = {}
+        if w_fit is not None:
+            fit_params["clf__sample_weight"] = w_fit
+        self.pipeline.fit(X_fit, y_fit, **fit_params)
+        return self
+
+    def predict_signals(self, X: pd.DataFrame) -> pd.Series:
+        if X.empty:
+            return pd.Series(dtype=int, index=X.index)
+
+        primary_sig = self.primary.predict_signals(X).reindex(X.index).fillna(0).astype(int)
+        if self._constant_class is not None:
+            if self._constant_class == 1 and 1.0 >= self.meta_threshold:
+                return primary_sig
+            return pd.Series(0, index=X.index, dtype=int)
+
+        X_meta = X.assign(_primary_signal=primary_sig.astype(float))
+        probs = self.pipeline.predict_proba(X_meta)[:, 1]
+        keep = (primary_sig != 0) & (probs >= self.meta_threshold)
+        return primary_sig.where(keep, 0).astype(int)
+
+
+@dataclass(frozen=True)
+class WalkForwardResult:
+    """Aggregated out-of-sample results from purged walk-forward evaluation."""
+
+    strategy_name: str
+    fold_metrics: list[dict[str, float]]
+    fold_expectancies: list[float]
+    oos_signals: pd.Series
+
+
+def run_walk_forward_cv(
+    strategy_factory: Callable[[], CandidateStrategy],
+    df_m15: pd.DataFrame,
+    X: pd.DataFrame,
+    labels_df: pd.DataFrame,
+    blackout_mask: pd.Series,
+    broker: FinexBrokerProfile,
+    risk: RiskConfig,
+    n_splits: int = 5,
+    max_holding_bars: int = 24,
+    initial_balance: float = 100.0,
+    tp_atr_mult: float = 2.0,
+    sl_atr_mult: float = 1.0,
+) -> WalkForwardResult:
+    """Evaluate a strategy using purged TimeSeriesSplit walk-forward CV.
+
+    Uses ``TimeSeriesSplit(n_splits=n_splits, gap=max_holding_bars)`` so that
+    no training label horizon overlaps with any out-of-sample test fold.
+    """
+    if len(X) != len(labels_df) or not X.index.equals(labels_df.index):
+        raise ValueError("X and labels_df must share the exact same index")
+    if max_holding_bars < 1:
+        raise ValueError("max_holding_bars must be >= 1")
+
+    atr_series = X["atr_14"] if "atr_14" in X.columns else df_m15.loc[X.index, "atr_14"]
+    tscv = TimeSeriesSplit(n_splits=n_splits, gap=max_holding_bars)
+
+    fold_metrics: list[dict[str, float]] = []
+    fold_expectancies: list[float] = []
+    oos_parts: list[pd.Series] = []
+    strategy_name = strategy_factory().name
+
+    for train_idx, test_idx in tscv.split(X):
+        X_train = X.iloc[train_idx]
+        y_train = labels_df["label"].iloc[train_idx]
+        X_test = X.iloc[test_idx]
+
+        strategy = strategy_factory()
+        strategy_name = strategy.name
+        strategy.fit(X_train, y_train)
+
+        fold_signals = strategy.predict_signals(X_test).reindex(X_test.index).fillna(0).astype(int)
+        oos_parts.append(fold_signals)
+
+        df_test = df_m15.loc[X_test.index]
+        atr_test = atr_series.loc[X_test.index]
+        blk_test = blackout_mask.reindex(X_test.index).fillna(False)
+
+        bt_result = simulate_strategy(
+            df=df_test,
+            signals=fold_signals,
+            atr=atr_test,
+            blackout_mask=blk_test,
+            initial_balance=initial_balance,
+            broker=broker,
+            risk=risk,
+            tp_atr_mult=tp_atr_mult,
+            sl_atr_mult=sl_atr_mult,
+            max_holding_bars=max_holding_bars,
+        )
+        metrics = compute_metrics(bt_result)
+        fold_metrics.append(metrics)
+        fold_expectancies.append(metrics["expectancy_usd"])
+
+    oos_signals = (
+        pd.concat(oos_parts).sort_index()
+        if oos_parts
+        else pd.Series(dtype=int, index=X.index[:0])
+    )
+    return WalkForwardResult(
+        strategy_name=strategy_name,
+        fold_metrics=fold_metrics,
+        fold_expectancies=fold_expectancies,
+        oos_signals=oos_signals,
+    )
