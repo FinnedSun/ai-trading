@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import pickle
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -64,6 +65,24 @@ def _seconds_until_next_bar(timeframe: str = "H1", offset_seconds: int = 3) -> f
         return max(1.0, (next_bar - now).total_seconds() + offset_seconds)
     next_bar = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     return max(1.0, (next_bar - now).total_seconds() + offset_seconds)
+
+
+def _sleep_countdown(total_seconds: float, timeframe: str) -> None:
+    """Sleep with an in-place single-line countdown when running in an interactive terminal."""
+    remaining = max(1, int(round(total_seconds)))
+    if not sys.stdout.isatty():
+        print(f"Sleeping {remaining}s until next {timeframe} close...", flush=True)
+        time.sleep(total_seconds)
+        return
+
+    end_mono = time.monotonic() + total_seconds
+    while True:
+        rem = int(max(0, round(end_mono - time.monotonic())))
+        print(f"\rSleeping {rem:4d}s until next {timeframe} close...   ", end="", flush=True)
+        if rem <= 0:
+            break
+        time.sleep(min(1.0, max(0.05, end_mono - time.monotonic())))
+    print(f"\rChecking next {timeframe} close...                      ", flush=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,8 +153,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             wait_s = _seconds_until_next_bar(args.timeframe, offset_seconds=5)
-            print(f"Sleeping {wait_s:.0f}s until next {args.timeframe} close...", flush=True)
-            time.sleep(wait_s)
+            _sleep_countdown(wait_s, args.timeframe)
         except KeyboardInterrupt:
             print("Stopped by user.")
             return 0
