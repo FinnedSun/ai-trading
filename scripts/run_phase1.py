@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from xauusd_lab.config import load_broker_profile
 from xauusd_lab.data import fetch_yfinance_fallback, load_mt5_csv
 from xauusd_lab.experiment import run_phase1_lab
+from xauusd_lab.mt5_mcp import MT5MCPClient, load_mt5_mcp_env
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,6 +29,23 @@ def build_parser() -> argparse.ArgumentParser:
         "--yfinance-fallback",
         action="store_true",
         help="Fetch GC=F 15m data via yfinance when --m15-csv is not provided.",
+    )
+    parser.add_argument(
+        "--mt5-mcp",
+        action="store_true",
+        help="Fetch M15/H1/H4 bars and calibrated Finex broker specs directly via MT5 Terminal MCP.",
+    )
+    parser.add_argument(
+        "--symbol",
+        type=str,
+        default="XAUUSD",
+        help="Symbol name in MT5 Market Watch when using --mt5-mcp (default: XAUUSD).",
+    )
+    parser.add_argument(
+        "--days",
+        type=int,
+        default=365,
+        help="Lookback days for --mt5-mcp history fetch (default: 365).",
     )
     parser.add_argument(
         "--period",
@@ -49,24 +68,48 @@ def main(argv: list[str] | None = None) -> int:
 
     broker = load_broker_profile(args.broker_json)
 
-    if args.m15_csv is not None:
+    if args.mt5_mcp:
+        url, token = load_mt5_mcp_env()
+        client = MT5MCPClient(url=url, token=token)
+        if args.broker_json is None:
+            broker, info = client.get_finex_profile(args.symbol)
+            print(
+                f"MT5 MCP calibrated {broker.symbol} on {info['server']}: "
+                f"spread=${broker.typical_spread_usd:.2f}, 0.01lot_margin=${info['margin_001_lot']:.2f}, "
+                f"leverage=1:{broker.max_leverage}, balance=${info['balance']:.2f}"
+            )
+        end_utc = datetime.now(timezone.utc) + timedelta(hours=broker.server_utc_offset_hours + 1)
+        start_utc = end_utc - timedelta(days=args.days)
+        dt_from = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        dt_to = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        df_m15 = client.fetch_bars(
+            args.symbol, "M15", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+        )
+        df_h1 = client.fetch_bars(
+            args.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+        )
+        df_h4 = client.fetch_bars(
+            args.symbol, "H4", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+        )
+    elif args.m15_csv is not None:
         df_m15 = load_mt5_csv(args.m15_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
+        df_h1 = (
+            load_mt5_csv(args.h1_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
+            if args.h1_csv is not None
+            else None
+        )
+        df_h4 = (
+            load_mt5_csv(args.h4_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
+            if args.h4_csv is not None
+            else None
+        )
     elif args.yfinance_fallback:
         df_m15 = fetch_yfinance_fallback(symbol="GC=F", period=args.period, interval="15m")
+        df_h1 = None
+        df_h4 = None
     else:
-        parser.error("Provide either --m15-csv or --yfinance-fallback.")
+        parser.error("Provide --mt5-mcp, --m15-csv, or --yfinance-fallback.")
         return 2
-
-    df_h1 = (
-        load_mt5_csv(args.h1_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
-        if args.h1_csv is not None
-        else None
-    )
-    df_h4 = (
-        load_mt5_csv(args.h4_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
-        if args.h4_csv is not None
-        else None
-    )
 
     scorecard_path = run_phase1_lab(
         df_m15=df_m15,

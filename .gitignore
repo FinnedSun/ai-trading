@@ -1,9 +1,12 @@
 .superpowers/
 .venv/
+.env
 __pycache__/
 *.pyc
 *.egg-info/
 .pytest_cache/
 *.parquet
+data/*.csv
+data/finex_*
 artifacts/
 .DS_Store
