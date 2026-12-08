@@ -165,6 +165,29 @@ class _BaseBinaryMLStrategy:
             self._constant_short_class = 0
         return self
 
+    def predict_probabilities(self, X: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+        if X.empty:
+            empty = pd.Series(dtype=float, index=X.index)
+            return empty, empty
+
+        X_feats = _feature_frame(X)
+        if self._constant_class is not None:
+            p_long = np.full(len(X), 1.0 if self._constant_class == 1 else 0.0)
+        else:
+            p_long = self.pipeline.predict_proba(X_feats)[:, 1]
+
+        if not self._bidirectional:
+            p_short = np.zeros(len(X), dtype=float)
+        elif self._constant_short_class is not None:
+            p_short = np.full(len(X), 1.0 if self._constant_short_class == 1 else 0.0)
+        else:
+            p_short = self.pipeline_short.predict_proba(X_feats)[:, 1]
+
+        return (
+            pd.Series(p_long, index=X.index, dtype=float),
+            pd.Series(p_short, index=X.index, dtype=float),
+        )
+
     def predict_signals(self, X: pd.DataFrame) -> pd.Series:
         if X.empty:
             return pd.Series(dtype=int, index=X.index)

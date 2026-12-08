@@ -11,6 +11,7 @@ from pathlib import Path
 
 from xauusd_lab.config import RiskConfig
 from xauusd_lab.demo_runner import DemoBotConfig, run_demo_cycle
+from xauusd_lab.journal import TradingJournal
 from xauusd_lab.mt5_mcp import MT5MCPClient, load_mt5_mcp_env
 
 
@@ -28,6 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--risk-per-trade", type=float, default=0.005, help="Risk per trade fraction (default: 0.005).")
     parser.add_argument("--state-file", type=Path, default=Path("artifacts/demo_state.json"))
     parser.add_argument("--log-file", type=Path, default=Path("artifacts/demo_decisions.jsonl"))
+    parser.add_argument("--db-file", type=Path, default=Path("artifacts/trading_journal.db"))
     mode_grp = parser.add_mutually_exclusive_group()
     mode_grp.add_argument("--once", action="store_true", help="Run a single decision cycle and exit.")
     mode_grp.add_argument("--loop", action="store_true", help="Run continuously on every H1 bar close.")
@@ -58,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     cfg = DemoBotConfig(symbol=args.symbol)
     risk = RiskConfig(risk_per_trade_pct=args.risk_per_trade)
     execute = bool(args.execute)
+    journal = TradingJournal(args.db_file)
 
     if not args.loop:
         client = MT5MCPClient(url=url, token=token)
@@ -69,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             state_path=args.state_file,
             log_path=args.log_file,
             execute=execute,
+            journal=journal,
         )
         print(json.dumps(result, indent=2, default=str))
         return 0
@@ -85,6 +89,7 @@ def main(argv: list[str] | None = None) -> int:
                 state_path=args.state_file,
                 log_path=args.log_file,
                 execute=execute,
+                journal=journal,
             )
             print(json.dumps(result, default=str), flush=True)
         except KeyboardInterrupt:

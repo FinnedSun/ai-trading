@@ -13,7 +13,19 @@ import pandas as pd
 
 from xauusd_lab.config import RiskConfig
 from xauusd_lab.features import build_features
+from xauusd_lab.journal import TradingJournal
 from xauusd_lab.news_calendar import build_blackout_mask, load_news_events
+
+_SNAPSHOT_FEATURES = (
+    "rsi_14",
+    "adx_14",
+    "ema_trend",
+    "atr_pct_rank_50",
+    "swing_high_dist_20",
+    "swing_low_dist_20",
+    "fvg_imbalance",
+    "bb_z_20",
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +98,7 @@ def run_demo_cycle(
     state_path: Path,
     log_path: Path,
     execute: bool = False,
+    journal: TradingJournal | None = None,
 ) -> dict[str, Any]:
     """Execute one deterministic H1 decision cycle against Finex MT5 Demo."""
     broker, info = client.get_finex_profile(cfg.symbol)
@@ -93,6 +106,13 @@ def run_demo_cycle(
         raise RuntimeError(
             f"Refusing to run on non-Demo account (account_type={info.get('account_type')!r})"
         )
+
+    if journal is not None and hasattr(client, "get_history_positions"):
+        try:
+            history = client.get_history_positions(cfg.symbol, days=30)
+            journal.sync_closed_trades(history)
+        except Exception:
+            pass
 
     time_info = client.call_tool("get_time_information", {})
     utc_now = pd.Timestamp(time_info["utc_time"])
@@ -116,6 +136,8 @@ def run_demo_cycle(
             "symbol": cfg.symbol,
             "balance": balance,
             "equity": equity,
+            "margin_free": margin_free,
+            "spread_usd": float(info.get("spread_usd", 0.0)),
             "day_start_balance": state.day_start_balance,
             "execute": execute,
             "action": action,
@@ -123,6 +145,8 @@ def run_demo_cycle(
         }
         _save_state(state_path, state)
         _append_log(log_path, payload)
+        if journal is not None:
+            journal.log_cycle(payload)
         return payload
 
     # 1. Daily Loss Limit (-5% realized + floating equity)
@@ -206,8 +230,28 @@ def run_demo_cycle(
 
     signal = int(model.predict_signals(X).iloc[-1])
     atr_val = float(X["atr_14"].iloc[-1])
+    p_long_val: float | None = None
+    p_short_val: float | None = None
+    if hasattr(model, "predict_probabilities"):
+        p_l, p_s = model.predict_probabilities(X)
+        p_long_val = float(p_l.iloc[-1])
+        p_short_val = float(p_s.iloc[-1])
+    feat_snapshot = {
+        k: float(X[k].iloc[-1])
+        for k in _SNAPSHOT_FEATURES
+        if k in X.columns and math.isfinite(float(X[k].iloc[-1]))
+    }
+
     if signal == 0 or not math.isfinite(atr_val) or atr_val <= 0.0:
-        return _finish("HOLD_NO_SIGNAL", closed_bar_utc=last_bar_iso, signal=signal, atr_14=atr_val)
+        return _finish(
+            "HOLD_NO_SIGNAL",
+            closed_bar_utc=last_bar_iso,
+            signal=signal,
+            p_long=p_long_val,
+            p_short=p_short_val,
+            atr_14=atr_val,
+            features=feat_snapshot,
+        )
 
     # 7. Sizing, server-side SL/TP, and margin pre-check
     digits = int(info.get("digits", 2))
@@ -230,9 +274,13 @@ def run_demo_cycle(
             "SKIP_INSUFFICIENT_MARGIN",
             closed_bar_utc=last_bar_iso,
             signal=signal,
+            p_long=p_long_val,
+            p_short=p_short_val,
             lots=lots,
             margin_free=margin_free,
             margin_needed=margin_needed,
+            needs_topup=True,
+            features=feat_snapshot,
         )
 
     if not execute:
@@ -244,12 +292,16 @@ def run_demo_cycle(
             "DRY_RUN_SIGNAL",
             closed_bar_utc=last_bar_iso,
             side=side_str,
+            signal=signal,
+            p_long=p_long_val,
+            p_short=p_short_val,
             lots=lots,
             min_lot_override=min_lot_override,
             ref_price=ref_price,
             sl=sl_price,
             tp=tp_price,
             atr_14=atr_val,
+            features=feat_snapshot,
             check_result=check_res,
         )
 
@@ -263,10 +315,38 @@ def run_demo_cycle(
         tp=tp_price,
         comment=cfg.comment,
     )
+    if journal is not None:
+        ticket_val = str(
+            order_res.get("position")
+            or order_res.get("order")
+            or order_res.get("deal")
+            or f"demo_{last_bar_iso}"
+        )
+        journal.log_trade_open(
+            {
+                "ticket": ticket_val,
+                "opened_at_utc": utc_now.isoformat(),
+                "symbol": cfg.symbol,
+                "side": side_str,
+                "lots": lots,
+                "ref_price": ref_price,
+                "entry_price": order_res.get("price", ref_price),
+                "sl": sl_price,
+                "tp": tp_price,
+                "atr_14": atr_val,
+                "p_long": p_long_val,
+                "p_short": p_short_val,
+                "min_lot_override": min_lot_override,
+                "features": feat_snapshot,
+            }
+        )
     return _finish(
         "ORDER_SENT",
         closed_bar_utc=last_bar_iso,
         side=side_str,
+        signal=signal,
+        p_long=p_long_val,
+        p_short=p_short_val,
         lots=lots,
         min_lot_override=min_lot_override,
         ref_price=ref_price,

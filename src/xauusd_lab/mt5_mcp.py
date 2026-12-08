@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -277,3 +277,15 @@ class MT5MCPClient:
             "trade_close_single_position",
             {"symbol": symbol, "position_ticket": str(position_ticket)},
         )
+
+    def get_history_positions(self, symbol: str | None = None, days: int = 30) -> list[dict[str, Any]]:
+        end_utc = datetime.now(timezone.utc) + timedelta(days=1)
+        start_utc = end_utc - timedelta(days=days + 1)
+        args: dict[str, Any] = {
+            "datetime_from": start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "datetime_to": end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        if symbol is not None:
+            args["symbol"] = symbol
+        resp = self.call_tool("get_trading_history_positions", args)
+        return list(resp.get("positions", []))
