@@ -170,6 +170,17 @@ def build_features(
     lower_wick_ratio = _safe_div(np.minimum(open_, close) - low, bar_range)
     range_atr_ratio = _safe_div(bar_range, atr_14)
 
+    # Volatility Regime, SMC Structure & Short-Horizon Returns
+    atr_pct_rank_50 = atr_pct_14.rolling(window=50, min_periods=50).rank(pct=True)
+    swing_high_dist_20 = _safe_div(close - donchian_high_20, atr_14)
+    swing_low_dist_20 = _safe_div(close - donchian_low_20, atr_14)
+    bull_fvg = np.maximum(0.0, low - high.shift(2))
+    bear_fvg = np.maximum(0.0, low.shift(2) - high)
+    fvg_imbalance = _safe_div(bull_fvg - bear_fvg, atr_14)
+    ret_1 = np.log(close / close.shift(1)).replace([np.inf, -np.inf], 0.0)
+    ret_3 = np.log(close / close.shift(3)).replace([np.inf, -np.inf], 0.0)
+    ret_6 = np.log(close / close.shift(6)).replace([np.inf, -np.inf], 0.0)
+
     # Cyclical Session Time (UTC)
     dt_idx = pd.DatetimeIndex(pd.to_datetime(df_m15.index))
     if dt_idx.tz is None:
@@ -205,12 +216,19 @@ def build_features(
             "roc_12": roc_12,
             "atr_14": atr_14,
             "atr_pct_14": atr_pct_14,
+            "atr_pct_rank_50": atr_pct_rank_50,
             "bb_width_20": bb_width_20,
             "bb_z_20": bb_z_20,
             "body_ratio": body_ratio,
             "upper_wick_ratio": upper_wick_ratio,
             "lower_wick_ratio": lower_wick_ratio,
             "range_atr_ratio": range_atr_ratio,
+            "swing_high_dist_20": swing_high_dist_20,
+            "swing_low_dist_20": swing_low_dist_20,
+            "fvg_imbalance": fvg_imbalance,
+            "ret_1": ret_1,
+            "ret_3": ret_3,
+            "ret_6": ret_6,
             "session_london": session_london,
             "session_ny": session_ny,
             "hour_sin": hour_sin,

@@ -17,6 +17,7 @@ from xauusd_lab.models import (
     MetaLabelingStrategy,
     WalkForwardResult,
     XGBoostStrategy,
+    ev_probability_threshold,
     run_walk_forward_cv,
 )
 
@@ -258,3 +259,28 @@ def test_meta_labeling_standalone_1d_y_train_never_emits_short_signals():
     preds_const = strat_const.predict_signals(X)
     assert (preds_const >= 0).all()
     assert -1 not in set(preds_const.unique())
+
+
+def test_ev_probability_threshold_and_bidirectional_ml_short_signals():
+    import pytest
+
+    assert ev_probability_threshold(1.5, 1.0, edge_margin=0.04) == pytest.approx(0.44, abs=1e-6)
+    assert ev_probability_threshold(2.0, 1.0, edge_margin=0.04) == pytest.approx(1 / 3 + 0.04, abs=1e-6)
+
+    idx = pd.date_range("2026-10-01 00:00", periods=80, freq="15min", tz="UTC")
+    signal_dir = np.where(np.arange(80) % 2 == 0, 1.0, -1.0)
+    X = pd.DataFrame({"edge": signal_dir * 3.0, "atr_14": 2.0}, index=idx)
+    labels_df = pd.DataFrame(
+        {
+            "label": (signal_dir > 0).astype(int),
+            "label_short": (signal_dir < 0).astype(int),
+        },
+        index=idx,
+    )
+    for factory in (LightGBMStrategy, XGBoostStrategy):
+        strat = factory(prob_threshold=0.55)
+        strat.fit(X, labels_df)
+        preds = strat.predict_signals(X)
+        assert -1 in set(preds.unique())
+        assert 1 in set(preds.unique())
+        assert (preds.iloc[1::2] == -1).all()

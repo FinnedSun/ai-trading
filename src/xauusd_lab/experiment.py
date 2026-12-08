@@ -23,6 +23,8 @@ from xauusd_lab.models import (
     LightGBMStrategy,
     MetaLabelingStrategy,
     XGBoostStrategy,
+    _BaseBinaryMLStrategy,
+    ev_probability_threshold,
     run_walk_forward_cv,
 )
 from xauusd_lab.news_calendar import build_blackout_mask, load_news_events
@@ -218,6 +220,9 @@ def run_phase1_lab(
     criteria: GoNoGoCriteria | None = None,
     max_holding_bars: int = 24,
     n_splits: int = 5,
+    tp_atr_mult: float = 2.0,
+    sl_atr_mult: float = 1.0,
+    prob_threshold: float | None = None,
 ) -> Path:
     """Run 75% walk-forward dev / 25% locked-vault OOS evaluation and write scorecards."""
     broker_cfg = broker if broker is not None else FinexBrokerProfile()
@@ -246,7 +251,12 @@ def run_phase1_lab(
     df_dev = aligned_df.iloc[:split_idx]
     X_dev = X.iloc[:split_idx]
     blk_dev = blackout_mask.iloc[:split_idx]
-    labels_dev = compute_triple_barrier_labels(df_dev, max_holding_bars=max_holding_bars)
+    labels_dev = compute_triple_barrier_labels(
+        df_dev,
+        tp_mult=tp_atr_mult,
+        sl_mult=sl_atr_mult,
+        max_holding_bars=max_holding_bars,
+    )
 
     train_end = split_idx - max_holding_bars
     X_train_final = X_dev.iloc[:train_end]
@@ -258,13 +268,27 @@ def run_phase1_lab(
     blk_vault = blackout_mask.iloc[split_idx:]
 
     effective_splits = min(n_splits, max(2, (len(X_dev) - max_holding_bars - 1) // 20))
+    threshold = (
+        float(prob_threshold)
+        if prob_threshold is not None
+        else ev_probability_threshold(tp_atr_mult, sl_atr_mult)
+    )
+
+    def _make_meta_mr() -> MetaLabelingStrategy:
+        strat = MetaLabelingStrategy(
+            primary=BaselineMeanReversionStrategy(),
+            meta_threshold=threshold,
+        )
+        strat.name = "meta_labeling_mr"
+        return strat
 
     candidate_factories: list[Callable[[], CandidateStrategy]] = [
         BaselineTrendStrategy,
         BaselineMeanReversionStrategy,
-        LightGBMStrategy,
-        XGBoostStrategy,
-        MetaLabelingStrategy,
+        lambda: LightGBMStrategy(prob_threshold=threshold),
+        lambda: XGBoostStrategy(prob_threshold=threshold),
+        lambda: MetaLabelingStrategy(meta_threshold=threshold),
+        _make_meta_mr,
     ]
 
     candidate_records: list[dict[str, Any]] = []
@@ -282,10 +306,12 @@ def run_phase1_lab(
             n_splits=effective_splits,
             max_holding_bars=max_holding_bars,
             initial_balance=_BENCHMARK_BALANCE_USD,
+            tp_atr_mult=tp_atr_mult,
+            sl_atr_mult=sl_atr_mult,
         )
 
         strategy = factory()
-        if isinstance(strategy, MetaLabelingStrategy):
+        if isinstance(strategy, (_BaseBinaryMLStrategy, MetaLabelingStrategy)):
             strategy.fit(X_train_final, labels_dev.iloc[:train_end])
         else:
             strategy.fit(X_train_final, y_train_final)
@@ -299,6 +325,8 @@ def run_phase1_lab(
             initial_balance=_BENCHMARK_BALANCE_USD,
             broker=broker_cfg,
             risk=risk_cfg,
+            tp_atr_mult=tp_atr_mult,
+            sl_atr_mult=sl_atr_mult,
             max_holding_bars=max_holding_bars,
         )
         metrics_1000 = compute_metrics(bt_1000)
@@ -311,6 +339,8 @@ def run_phase1_lab(
             initial_balance=_SURVIVAL_BALANCE_USD,
             broker=broker_cfg,
             risk=risk_cfg,
+            tp_atr_mult=tp_atr_mult,
+            sl_atr_mult=sl_atr_mult,
             max_holding_bars=max_holding_bars,
         )
         metrics_12 = compute_metrics(bt_12)

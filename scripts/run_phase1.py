@@ -48,6 +48,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Lookback days for --mt5-mcp history fetch (default: 365).",
     )
     parser.add_argument(
+        "--timeframe",
+        type=str,
+        default="M15",
+        choices=["M15", "H1"],
+        help="Primary execution timeframe for --mt5-mcp (M15 or H1, default: M15).",
+    )
+    parser.add_argument("--tp-mult", type=float, default=1.5, help="Triple-Barrier TP ATR multiplier (default: 1.5).")
+    parser.add_argument("--sl-mult", type=float, default=1.0, help="Triple-Barrier SL ATR multiplier (default: 1.0).")
+    parser.add_argument("--max-holding-bars", type=int, default=24, help="Max holding bars (default: 24).")
+    parser.add_argument("--prob-threshold", type=float, default=None, help="Optional ML probability threshold override.")
+    parser.add_argument(
         "--period",
         type=str,
         default="60d",
@@ -82,15 +93,26 @@ def main(argv: list[str] | None = None) -> int:
         start_utc = end_utc - timedelta(days=args.days)
         dt_from = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         dt_to = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-        df_m15 = client.fetch_bars(
-            args.symbol, "M15", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
-        )
-        df_h1 = client.fetch_bars(
-            args.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
-        )
-        df_h4 = client.fetch_bars(
-            args.symbol, "H4", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
-        )
+        if args.timeframe == "H1":
+            df_m15 = client.fetch_bars(
+                args.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h1 = client.fetch_bars(
+                args.symbol, "H4", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h4 = client.fetch_bars(
+                args.symbol, "D1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+        else:
+            df_m15 = client.fetch_bars(
+                args.symbol, "M15", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h1 = client.fetch_bars(
+                args.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h4 = client.fetch_bars(
+                args.symbol, "H4", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
     elif args.m15_csv is not None:
         df_m15 = load_mt5_csv(args.m15_csv, server_utc_offset_hours=broker.server_utc_offset_hours)
         df_h1 = (
@@ -117,6 +139,10 @@ def main(argv: list[str] | None = None) -> int:
         df_h4=df_h4,
         output_dir=args.output_dir,
         broker=broker,
+        max_holding_bars=args.max_holding_bars,
+        tp_atr_mult=args.tp_mult,
+        sl_atr_mult=args.sl_mult,
+        prob_threshold=args.prob_threshold,
     )
     print(scorecard_path)
     return 0

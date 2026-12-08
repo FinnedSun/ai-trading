@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol, runtime_checkable
 
@@ -24,6 +25,13 @@ _NON_STATIONARY_COLS = ("atr_14",)
 def _feature_frame(X: pd.DataFrame) -> pd.DataFrame:
     """Return stationary ML feature matrix with raw dollar ATR excluded."""
     return X.drop(columns=list(_NON_STATIONARY_COLS), errors="ignore")
+
+
+def ev_probability_threshold(tp_mult: float, sl_mult: float, edge_margin: float = 0.04) -> float:
+    """Return breakeven win probability plus an edge margin for a TP/SL ratio."""
+    if tp_mult <= 0.0 or sl_mult <= 0.0:
+        raise ValueError("tp_mult and sl_mult must be > 0")
+    return float(sl_mult / (tp_mult + sl_mult) + edge_margin)
 
 
 @runtime_checkable
@@ -113,37 +121,74 @@ class _BaseBinaryMLStrategy:
     def __init__(self, estimator: Any, prob_threshold: float = 0.50) -> None:
         self.prob_threshold = prob_threshold
         self.pipeline = Pipeline([("scaler", StandardScaler()), ("clf", estimator)])
+        self.pipeline_short = Pipeline([("scaler", StandardScaler()), ("clf", copy.deepcopy(estimator))])
         self._constant_class: int | None = None
+        self._constant_short_class: int | None = None
+        self._bidirectional: bool = False
         self._allow_short: bool = True
 
     def fit(
         self,
         X_train: pd.DataFrame,
-        y_train: pd.Series,
+        y_train: pd.Series | pd.DataFrame,
         sample_weight: pd.Series | np.ndarray | None = None,
     ) -> _BaseBinaryMLStrategy:
-        y_arr = np.asarray(y_train, dtype=int)
-        unique_classes = np.unique(y_arr)
-        if len(unique_classes) < 2:
-            self._constant_class = int(unique_classes[0]) if len(unique_classes) == 1 else 0
-            return self
-
-        self._constant_class = None
+        X_feats = _feature_frame(X_train)
         fit_params: dict[str, Any] = {}
         if sample_weight is not None:
             fit_params["clf__sample_weight"] = np.asarray(sample_weight, dtype=float)
-        self.pipeline.fit(_feature_frame(X_train), y_arr, **fit_params)
+
+        if isinstance(y_train, pd.DataFrame) and "label_short" in y_train.columns:
+            self._bidirectional = True
+            y_long = np.asarray(y_train["label"], dtype=int)
+            y_short = np.asarray(y_train["label_short"], dtype=int)
+        else:
+            self._bidirectional = False
+            y_long = np.asarray(y_train["label"] if isinstance(y_train, pd.DataFrame) else y_train, dtype=int)
+            y_short = None
+
+        unique_long = np.unique(y_long)
+        if len(unique_long) < 2:
+            self._constant_class = int(unique_long[0]) if len(unique_long) == 1 else 0
+        else:
+            self._constant_class = None
+            self.pipeline.fit(X_feats, y_long, **fit_params)
+
+        if y_short is not None:
+            unique_short = np.unique(y_short)
+            if len(unique_short) < 2:
+                self._constant_short_class = int(unique_short[0]) if len(unique_short) == 1 else 0
+            else:
+                self._constant_short_class = None
+                self.pipeline_short.fit(X_feats, y_short, **fit_params)
+        else:
+            self._constant_short_class = 0
         return self
 
     def predict_signals(self, X: pd.DataFrame) -> pd.Series:
         if X.empty:
             return pd.Series(dtype=int, index=X.index)
-        if self._constant_class is not None:
-            val = 1 if self._constant_class == 1 and 1.0 >= self.prob_threshold else 0
-            return pd.Series(val, index=X.index, dtype=int)
 
-        probs = self.pipeline.predict_proba(_feature_frame(X))[:, 1]
-        signals = np.where(probs >= self.prob_threshold, 1, 0)
+        X_feats = _feature_frame(X)
+        if self._constant_class is not None:
+            p_long = np.full(len(X), 1.0 if self._constant_class == 1 else 0.0)
+        else:
+            p_long = self.pipeline.predict_proba(X_feats)[:, 1]
+
+        if not self._bidirectional:
+            signals = np.where(p_long >= self.prob_threshold, 1, 0)
+            return pd.Series(signals, index=X.index, dtype=int)
+
+        if self._constant_short_class is not None:
+            p_short = np.full(len(X), 1.0 if self._constant_short_class == 1 else 0.0)
+        else:
+            p_short = self.pipeline_short.predict_proba(X_feats)[:, 1]
+
+        signals = np.where(
+            (p_long >= self.prob_threshold) & (p_long > p_short),
+            1,
+            np.where((p_short >= self.prob_threshold) & (p_short > p_long), -1, 0),
+        )
         return pd.Series(signals, index=X.index, dtype=int)
 
 
@@ -333,7 +378,7 @@ def run_walk_forward_cv(
 
         strategy = strategy_factory()
         strategy_name = strategy.name
-        if isinstance(strategy, MetaLabelingStrategy) and "label_short" in labels_df.columns:
+        if isinstance(strategy, (_BaseBinaryMLStrategy, MetaLabelingStrategy)) and "label_short" in labels_df.columns:
             strategy.fit(X_train, labels_df.iloc[train_idx])
         else:
             strategy.fit(X_train, y_train)

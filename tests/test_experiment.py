@@ -73,6 +73,7 @@ def test_phase1_lab_reports_nogo_when_no_candidate_passes(tmp_path: Path):
         "lightgbm",
         "xgboost",
         "meta_labeling",
+        "meta_labeling_mr",
     }
     for cand in payload["candidates"]:
         assert "benchmark_1000" in cand
@@ -161,6 +162,6 @@ def test_phase1_lab_unlinks_stale_winner_on_nogo_and_validates_min_bars(tmp_path
     run_phase1_lab(df, output_dir=tmp_path)
     assert not stale_pkl.exists()
 
-    df_small = _make_synthetic_df(periods=90, seed=99)
+    df_small = _make_synthetic_df(periods=115, seed=99)
     with pytest.raises(ValueError, match="Dataset too small"):
         run_phase1_lab(df_small, output_dir=tmp_path, max_holding_bars=24)
