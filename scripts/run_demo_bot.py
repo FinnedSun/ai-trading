@@ -26,12 +26,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the winning Phase 1 model pickle.",
     )
     parser.add_argument("--symbol", type=str, default="XAUUSD", help="MT5 symbol (default: XAUUSD).")
-    parser.add_argument("--timeframe", type=str, default="H1", choices=["H1", "M1"], help="Execution timeframe (H1 or M1).")
+    parser.add_argument("--timeframe", type=str, default="H1", choices=["H1", "M15", "M1"], help="Execution timeframe (H1, M15, or M1).")
     parser.add_argument("--tp-mult", type=float, default=2.0, help="TP ATR multiplier (default: 2.0).")
     parser.add_argument("--sl-mult", type=float, default=1.0, help="SL ATR multiplier (default: 1.0).")
     parser.add_argument("--max-holding-bars", type=int, default=36, help="Max holding bars (default: 36).")
     parser.add_argument("--risk-per-trade", type=float, default=0.005, help="Risk per trade fraction (default: 0.005).")
     parser.add_argument("--daily-loss-limit", type=float, default=-0.05, help="Daily loss limit fraction (default: -0.05).")
+    parser.add_argument(
+        "--max-session-hours",
+        type=float,
+        default=0.0,
+        help="Optional max runtime in hours before stopping the loop (0 = unlimited).",
+    )
     parser.add_argument("--state-file", type=Path, default=Path("artifacts/demo_state.json"))
     parser.add_argument("--log-file", type=Path, default=Path("artifacts/demo_decisions.jsonl"))
     parser.add_argument("--db-file", type=Path, default=Path("artifacts/trading_journal.db"))
@@ -49,6 +55,13 @@ def _seconds_until_next_bar(timeframe: str = "H1", offset_seconds: int = 3) -> f
     if timeframe == "M1":
         next_bar = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
         return max(1.0, (next_bar - now).total_seconds() + min(offset_seconds, 2))
+    if timeframe == "M15":
+        next_min = ((now.minute // 15) + 1) * 15
+        if next_min >= 60:
+            next_bar = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+        else:
+            next_bar = now.replace(minute=next_min, second=0, microsecond=0)
+        return max(1.0, (next_bar - now).total_seconds() + offset_seconds)
     next_bar = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
     return max(1.0, (next_bar - now).total_seconds() + offset_seconds)
 
@@ -93,7 +106,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     print(f"Starting autonomous {args.timeframe} loop (symbol={args.symbol}, execute={execute})...")
+    session_start = datetime.now(timezone.utc)
     while True:
+        if args.max_session_hours > 0:
+            elapsed_hours = (datetime.now(timezone.utc) - session_start).total_seconds() / 3600.0
+            if elapsed_hours >= args.max_session_hours:
+                print(f"Session limit reached ({elapsed_hours:.2f}h >= {args.max_session_hours:.2f}h). Stopping.")
+                return 0
         try:
             client = MT5MCPClient(url=url, token=token)
             result = run_demo_cycle(

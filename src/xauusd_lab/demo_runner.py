@@ -186,7 +186,7 @@ def run_demo_cycle(
                 pos_utc = (pos_srv - timedelta(hours=broker.server_utc_offset_hours)).tz_localize("UTC")
             else:
                 pos_utc = pos_srv.tz_convert("UTC")
-            bar_minutes = 1 if cfg.timeframe == "M1" else 60
+            bar_minutes = 1 if cfg.timeframe == "M1" else (15 if cfg.timeframe == "M15" else 60)
             age_bars = (utc_now - pos_utc).total_seconds() / (60.0 * bar_minutes)
             if age_bars >= cfg.max_holding_bars:
                 ticket = _position_ticket(pos)
@@ -202,6 +202,9 @@ def run_demo_cycle(
     if cfg.timeframe == "M1":
         p_exec, p_mid, p_high = "M1", "M5", "M15"
         f_exec, f_mid, f_high = "1min", "5min", "15min"
+    elif cfg.timeframe == "M15":
+        p_exec, p_mid, p_high = "M15", "H1", "H4"
+        f_exec, f_mid, f_high = "15min", "1h", "4h"
     else:
         p_exec, p_mid, p_high = "H1", "H4", "D1"
         f_exec, f_mid, f_high = "1h", "4h", "1D"
