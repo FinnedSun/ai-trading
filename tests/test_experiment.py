@@ -10,6 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from xauusd_lab.config import GoNoGoCriteria
 from xauusd_lab.experiment import evaluate_go_nogo, run_phase1_lab
@@ -123,3 +124,43 @@ def test_run_phase1_cli_with_m15_csv(tmp_path: Path):
     assert proc.returncode == 0, proc.stderr
     assert (out_dir / "scorecard.md").exists()
     assert (out_dir / "scorecard.json").exists()
+
+
+def test_evaluate_go_nogo_rejects_nan_and_non_finite_drawdown():
+    crit = GoNoGoCriteria()
+    ok_inf_pf, reasons_inf = evaluate_go_nogo(
+        {"profit_factor": float("inf"), "max_drawdown_pct": 0.05, "trade_count": 50},
+        [1.0, 2.0, 3.0],
+        crit,
+    )
+    assert ok_inf_pf is True
+    assert reasons_inf == []
+
+    fail_nan_pf, reasons_nan = evaluate_go_nogo(
+        {"profit_factor": float("nan"), "max_drawdown_pct": 0.05, "trade_count": 50},
+        [1.0, 2.0, 3.0],
+        crit,
+    )
+    assert fail_nan_pf is False
+    assert len(reasons_nan) == 1
+
+    fail_inf_dd, reasons_dd = evaluate_go_nogo(
+        {"profit_factor": 2.0, "max_drawdown_pct": float("inf"), "trade_count": 50},
+        [1.0, 2.0, 3.0],
+        crit,
+    )
+    assert fail_inf_dd is False
+    assert len(reasons_dd) == 1
+
+
+def test_phase1_lab_unlinks_stale_winner_on_nogo_and_validates_min_bars(tmp_path: Path):
+    stale_pkl = tmp_path / "winner_model.pkl"
+    stale_pkl.write_bytes(b"stale")
+
+    df = _make_synthetic_df(periods=600, seed=99)
+    run_phase1_lab(df, output_dir=tmp_path)
+    assert not stale_pkl.exists()
+
+    df_small = _make_synthetic_df(periods=90, seed=99)
+    with pytest.raises(ValueError, match="Dataset too small"):
+        run_phase1_lab(df_small, output_dir=tmp_path, max_holding_bars=24)

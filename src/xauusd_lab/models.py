@@ -18,6 +18,14 @@ from xauusd_lab.backtester import compute_metrics, simulate_strategy
 from xauusd_lab.config import FinexBrokerProfile, RiskConfig
 
 
+_NON_STATIONARY_COLS = ("atr_14",)
+
+
+def _feature_frame(X: pd.DataFrame) -> pd.DataFrame:
+    """Return stationary ML feature matrix with raw dollar ATR excluded."""
+    return X.drop(columns=list(_NON_STATIONARY_COLS), errors="ignore")
+
+
 @runtime_checkable
 class CandidateStrategy(Protocol):
     """Protocol implemented by all rule-based and ML candidate strategies."""
@@ -123,7 +131,7 @@ class _BaseBinaryMLStrategy:
         fit_params: dict[str, Any] = {}
         if sample_weight is not None:
             fit_params["clf__sample_weight"] = np.asarray(sample_weight, dtype=float)
-        self.pipeline.fit(X_train, y_arr, **fit_params)
+        self.pipeline.fit(_feature_frame(X_train), y_arr, **fit_params)
         return self
 
     def predict_signals(self, X: pd.DataFrame) -> pd.Series:
@@ -133,7 +141,7 @@ class _BaseBinaryMLStrategy:
             val = 1 if self._constant_class == 1 and 1.0 >= self.prob_threshold else 0
             return pd.Series(val, index=X.index, dtype=int)
 
-        probs = self.pipeline.predict_proba(X)[:, 1]
+        probs = self.pipeline.predict_proba(_feature_frame(X))[:, 1]
         signals = np.where(probs >= self.prob_threshold, 1, 0)
         return pd.Series(signals, index=X.index, dtype=int)
 
@@ -196,27 +204,55 @@ class MetaLabelingStrategy:
     def fit(
         self,
         X_train: pd.DataFrame,
-        y_train: pd.Series,
+        y_train: pd.Series | pd.DataFrame,
         sample_weight: pd.Series | np.ndarray | None = None,
+        y_short: pd.Series | None = None,
     ) -> MetaLabelingStrategy:
-        self.primary.fit(X_train, y_train, sample_weight=sample_weight)
-        primary_sig = self.primary.predict_signals(X_train).reindex(X_train.index).fillna(0).astype(int)
-        X_meta = X_train.assign(_primary_signal=primary_sig.astype(float))
+        has_short_labels = False
+        if isinstance(y_train, pd.DataFrame):
+            y_long = pd.Series(y_train["label"], index=X_train.index, dtype=int)
+            if "label_short" in y_train.columns:
+                y_short_series = pd.Series(y_train["label_short"], index=X_train.index, dtype=int)
+                has_short_labels = True
+            else:
+                y_short_series = y_long
+        else:
+            y_long = pd.Series(y_train, index=X_train.index, dtype=int)
+            if y_short is not None:
+                y_short_series = pd.Series(y_short, index=X_train.index, dtype=int)
+                has_short_labels = True
+            else:
+                y_short_series = y_long
 
-        active_mask = primary_sig != 0
-        y_series = pd.Series(y_train, index=X_train.index, dtype=int)
+        self.primary.fit(X_train, y_long, sample_weight=sample_weight)
+        primary_sig = self.primary.predict_signals(X_train).reindex(X_train.index).fillna(0).astype(int)
+        X_meta = _feature_frame(X_train).assign(_primary_signal=primary_sig.astype(float))
+
+        if has_short_labels:
+            active_mask = primary_sig != 0
+            y_series = y_long.where(primary_sig >= 0, y_short_series)
+        else:
+            # Without short labels, only long primary signals can be meta-labeled safely.
+            active_mask = primary_sig == 1
+            y_series = y_long
+
         weights_arr = np.asarray(sample_weight, dtype=float) if sample_weight is not None else None
 
         if int(active_mask.sum()) >= 10 and y_series.loc[active_mask].nunique() >= 2:
             X_fit = X_meta.loc[active_mask]
             y_fit = y_series.loc[active_mask].to_numpy(dtype=int)
             w_fit = weights_arr[active_mask.to_numpy()] if weights_arr is not None else None
-        elif y_series.nunique() >= 2:
+        elif has_short_labels and y_series.nunique() >= 2:
             X_fit = X_meta
             y_fit = y_series.to_numpy(dtype=int)
             w_fit = weights_arr
         else:
-            self._constant_class = int(y_series.iloc[0]) if len(y_series) > 0 else 0
+            if int(active_mask.sum()) > 0:
+                self._constant_class = int(y_series.loc[active_mask].iloc[0])
+            elif len(y_series) > 0:
+                self._constant_class = int(y_series.iloc[0])
+            else:
+                self._constant_class = 0
             return self
 
         self._constant_class = None
@@ -236,7 +272,7 @@ class MetaLabelingStrategy:
                 return primary_sig
             return pd.Series(0, index=X.index, dtype=int)
 
-        X_meta = X.assign(_primary_signal=primary_sig.astype(float))
+        X_meta = _feature_frame(X).assign(_primary_signal=primary_sig.astype(float))
         probs = self.pipeline.predict_proba(X_meta)[:, 1]
         keep = (primary_sig != 0) & (probs >= self.meta_threshold)
         return primary_sig.where(keep, 0).astype(int)
@@ -291,7 +327,10 @@ def run_walk_forward_cv(
 
         strategy = strategy_factory()
         strategy_name = strategy.name
-        strategy.fit(X_train, y_train)
+        if isinstance(strategy, MetaLabelingStrategy) and "label_short" in labels_df.columns:
+            strategy.fit(X_train, labels_df.iloc[train_idx])
+        else:
+            strategy.fit(X_train, y_train)
 
         fold_signals = strategy.predict_signals(X_test).reindex(X_test.index).fillna(0).astype(int)
         oos_parts.append(fold_signals)

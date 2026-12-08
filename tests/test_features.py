@@ -1,7 +1,7 @@
 import numpy as np
 import pandas as pd
 
-from xauusd_lab.features import build_features
+from xauusd_lab.features import _compute_adx, build_features
 
 
 def _make_ohlcv(
@@ -103,3 +103,11 @@ def test_build_features_handles_flat_bars_and_zero_volume():
     assert len(feats) > 0
     assert not feats.isna().any().any()
     assert np.isfinite(feats.to_numpy()).all()
+
+
+def test_compute_adx_masks_warmup_nan_atr_bars():
+    df = _make_ohlcv(periods=60, freq="15min", seed=31)
+    adx, _ = _compute_adx(df, period=14)
+    # ATR(14) is NaN for the first 13 bars (indices 0..12), so ADX(14) needs at least 13 + 14 bars.
+    assert adx.iloc[:26].isna().all()
+    assert adx.iloc[26:].notna().all()

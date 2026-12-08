@@ -74,3 +74,30 @@ def test_triple_barrier_timeout_and_horizon_causality():
     assert labels.iloc[0]["label"] == 0
     assert labels.iloc[0]["barrier_hit"] == "timeout"
     assert labels.iloc[0]["exit_bar_idx"] == 2
+
+
+def test_triple_barrier_short_labels_and_conservative_tie_break():
+    idx = pd.date_range("2026-10-01 08:00", periods=5, freq="15min", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "open": [2600.0, 2599.0, 2596.0, 2600.0, 2600.0],
+            "high": [2601.0, 2601.0, 2598.0, 2605.0, 2601.0],
+            "low": [2599.0, 2598.0, 2595.0, 2595.0, 2599.0],  # bar 2 hits short TP (2596)
+            "close": [2600.0, 2599.0, 2596.0, 2600.0, 2600.0],
+            "atr_14": [2.0, 2.0, 2.0, 2.0, 2.0],
+        },
+        index=idx,
+    )
+    labels = compute_triple_barrier_labels(df, tp_mult=2.0, sl_mult=1.0, max_holding_bars=3)
+    assert labels.iloc[0]["label"] == 0  # long timed out
+    assert labels.iloc[0]["label_short"] == 1  # short hit TP at bar 2
+
+    # Conservative tie-break for short when both high >= sl (2602) and low <= tp (2596)
+    df_tie = df.copy()
+    df_tie.loc[idx[1], "high"] = 2603.0
+    df_tie.loc[idx[1], "low"] = 2594.0
+    labels_tie = compute_triple_barrier_labels(df_tie, tp_mult=2.0, sl_mult=1.0, max_holding_bars=3, side=-1)
+    assert labels_tie.iloc[0]["label"] == 0
+    assert labels_tie.iloc[0]["label_short"] == 0
+    assert labels_tie.iloc[0]["barrier_hit"] == "sl"
+    assert labels_tie.iloc[0]["exit_bar_idx"] == 1

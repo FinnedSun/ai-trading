@@ -72,10 +72,12 @@ def build_blackout_mask(
         rollover_blocked = (hours >= rollover_start_utc) | (hours < rollover_end_utc)
 
     news_blocked = np.zeros(len(utc_index), dtype=bool)
-    if len(events) > 0:
-        utc_events = _to_utc_index(events).sort_values()
-        bar_ns = utc_index.as_unit("ns").asi8
-        event_ns = utc_events.as_unit("ns").asi8
+    valid_events = _to_utc_index(events)
+    valid_events = valid_events[~valid_events.isna()].sort_values()
+    valid_bar_mask = ~utc_index.isna()
+    if len(valid_events) > 0 and np.any(valid_bar_mask):
+        bar_ns = utc_index[valid_bar_mask].as_unit("ns").asi8
+        event_ns = valid_events.as_unit("ns").asi8
         window_ns = int(pd.Timedelta(minutes=window_minutes).as_unit("ns").value)
 
         pos = np.searchsorted(event_ns, bar_ns)
@@ -93,6 +95,6 @@ def build_blackout_mask(
                 min_dist[has_left], bar_ns[has_left] - event_ns[pos[has_left] - 1]
             )
 
-        news_blocked = min_dist <= window_ns
+        news_blocked[valid_bar_mask] = min_dist <= window_ns
 
     return pd.Series(rollover_blocked | news_blocked, index=index, dtype=bool)

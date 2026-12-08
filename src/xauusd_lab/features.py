@@ -85,6 +85,7 @@ def _compute_adx(df: pd.DataFrame, period: int = 14) -> tuple[pd.Series, pd.Seri
         fill=0.0,
     )
     dx = 100.0 * _safe_div((plus_di - minus_di).abs(), plus_di + minus_di, fill=0.0)
+    dx = dx.where(atr.notna(), np.nan)
     adx = dx.ewm(alpha=1.0 / period, adjust=False, min_periods=period).mean()
     return adx, plus_di - minus_di
 

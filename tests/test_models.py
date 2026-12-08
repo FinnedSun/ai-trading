@@ -164,3 +164,69 @@ def test_purged_gap_prevents_train_label_horizon_overlap(monkeypatch):
     )
     assert len(seen_folds) == 4
     assert len(wf.fold_metrics) == 4
+
+
+def test_meta_labeling_learns_short_signal_outcomes_accurately():
+    idx = pd.date_range("2026-10-01 00:00", periods=80, freq="15min", tz="UTC")
+    rng = np.random.default_rng(123)
+    # Construct a stationary feature that cleanly separates winning vs losing short trades.
+    edge = np.where(np.arange(80) % 2 == 0, 2.0, -2.0)
+    X = pd.DataFrame(
+        {
+            "ema_trend": -0.01,
+            "adx_14": 30.0,
+            "di_diff_14": -10.0,
+            "atr_14": rng.uniform(1.5, 3.0, 80),
+            "edge_feat": edge,
+        },
+        index=idx,
+    )
+    # Primary always emits -1 (short); short TP hits (label_short=1) iff edge_feat > 0,
+    # while long label is inverted (0 when edge_feat > 0) to catch polarity bugs.
+    y_long = pd.Series(np.where(edge > 0, 0, 1), index=idx, dtype=int)
+    y_short = pd.Series(np.where(edge > 0, 1, 0), index=idx, dtype=int)
+    labels_df = pd.DataFrame({"label": y_long, "label_short": y_short}, index=idx)
+
+    strat = MetaLabelingStrategy(primary=BaselineTrendStrategy(), meta_threshold=0.5)
+    strat.fit(X, labels_df)
+    preds = strat.predict_signals(X)
+
+    expected = pd.Series(np.where(edge > 0, -1, 0), index=idx, dtype=int)
+    pd.testing.assert_series_equal(preds, expected)
+
+
+def test_ml_strategies_are_invariant_to_raw_atr_and_price_level_scaling():
+    idx = pd.date_range("2026-09-01 00:00", periods=300, freq="15min", tz="UTC")
+    rng = np.random.default_rng(55)
+    close = 2600.0 + np.cumsum(rng.normal(0, 1.2, len(idx)))
+    df_base = pd.DataFrame(
+        {
+            "open": close - 0.3,
+            "high": close + 1.5,
+            "low": close - 1.5,
+            "close": close,
+            "volume": rng.integers(50, 300, len(idx)),
+        },
+        index=idx,
+    )
+    df_scaled = df_base.copy()
+    for col in ("open", "high", "low", "close"):
+        df_scaled[col] = df_scaled[col] * 2.0
+
+    X_base = build_features(df_base)
+    X_scaled = build_features(df_scaled)
+
+    aligned_base = df_base.loc[X_base.index].copy()
+    aligned_base["atr_14"] = X_base["atr_14"]
+    labels = compute_triple_barrier_labels(aligned_base, max_holding_bars=12)
+
+    for factory in (LightGBMStrategy, XGBoostStrategy, MetaLabelingStrategy):
+        strat = factory()
+        if isinstance(strat, MetaLabelingStrategy):
+            strat.fit(X_base, labels)
+        else:
+            strat.fit(X_base, labels["label"])
+
+        sig_base = strat.predict_signals(X_base)
+        sig_scaled = strat.predict_signals(X_scaled)
+        pd.testing.assert_series_equal(sig_base, sig_scaled)

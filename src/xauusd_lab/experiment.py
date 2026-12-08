@@ -40,7 +40,7 @@ def evaluate_go_nogo(
     reasons: list[str] = []
 
     profit_factor = float(oos_metrics.get("profit_factor", 0.0))
-    if profit_factor < criteria.min_oos_profit_factor:
+    if math.isnan(profit_factor) or profit_factor < criteria.min_oos_profit_factor:
         reasons.append(
             f"OOS profit_factor {profit_factor:.3f} < {criteria.min_oos_profit_factor:.3f}"
         )
@@ -56,7 +56,7 @@ def evaluate_go_nogo(
         )
 
     max_dd = float(oos_metrics.get("max_drawdown_pct", 1.0))
-    if max_dd > criteria.max_benchmark_drawdown_pct:
+    if not math.isfinite(max_dd) or max_dd > criteria.max_benchmark_drawdown_pct:
         reasons.append(
             f"Benchmark max_drawdown_pct {max_dd:.2%} > {criteria.max_benchmark_drawdown_pct:.2%}"
         )
@@ -238,7 +238,7 @@ def run_phase1_lab(
     blackout_mask = build_blackout_mask(aligned_df.index, events, risk_config=risk_cfg)
 
     split_idx = int(len(X) * 0.75)
-    if split_idx <= max_holding_bars + 10 or split_idx >= len(X):
+    if split_idx < 3 * (max_holding_bars + 1) or split_idx >= len(X):
         raise ValueError(
             f"Dataset too small ({len(X)} aligned bars) for 75/25 split with gap={max_holding_bars}"
         )
@@ -285,7 +285,10 @@ def run_phase1_lab(
         )
 
         strategy = factory()
-        strategy.fit(X_train_final, y_train_final)
+        if isinstance(strategy, MetaLabelingStrategy):
+            strategy.fit(X_train_final, labels_dev.iloc[:train_end])
+        else:
+            strategy.fit(X_train_final, y_train_final)
         vault_signals = strategy.predict_signals(X_vault).reindex(X_vault.index).fillna(0).astype(int)
 
         bt_1000 = simulate_strategy(
@@ -334,6 +337,7 @@ def run_phase1_lab(
 
     winner_name: str | None = None
     winner_model_path: Path | None = None
+    candidate_winner_path = out_dir / "winner_model.pkl"
     if passing_candidates:
         winner_record, winner_strategy = max(
             passing_candidates,
@@ -344,9 +348,11 @@ def run_phase1_lab(
             ),
         )
         winner_name = winner_record["name"]
-        winner_model_path = out_dir / "winner_model.pkl"
+        winner_model_path = candidate_winner_path
         with winner_model_path.open("wb") as fh:
             pickle.dump(winner_strategy, fh)
+    else:
+        candidate_winner_path.unlink(missing_ok=True)
 
     payload: dict[str, Any] = {
         "verdict": "GO" if winner_name is not None else "NO-GO",

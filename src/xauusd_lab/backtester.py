@@ -143,6 +143,10 @@ def simulate_strategy(
         raise ValueError("initial_balance must be > 0")
     if max_holding_bars < 1:
         raise ValueError("max_holding_bars must be >= 1")
+    if tp_atr_mult <= 0.0:
+        raise ValueError("tp_atr_mult must be > 0")
+    if sl_atr_mult <= 0.0:
+        raise ValueError("sl_atr_mult must be > 0")
 
     if len(df) == 0:
         return BacktestResult(
@@ -209,52 +213,49 @@ def simulate_strategy(
 
         # Step 1: Execute pending signal from bar i - 1 at bar i open (anti-lookahead).
         if position is None and not stopped_out and pending_signal in (1, -1) and risk.max_open_positions >= 1:
-            if halted_by_loss_today:
-                blocked_by_loss_count += 1
-            elif capped_by_profit_today:
-                blocked_by_cap_count += 1
-            else:
-                spread = _bar_spread_usd(ts_utc, broker, risk)
-                in_session = risk.session_start_utc <= ts_utc.hour < risk.session_end_utc
-                if in_session and not blk_vals[i] and spread <= risk.max_spread_usd:
-                    half_spread = spread / 2.0
-                    entry_price = opens[i] + pending_signal * (half_spread + broker.slippage_usd)
-                    sizing = _compute_position_size(
-                        balance=balance,
+            spread = _bar_spread_usd(ts_utc, broker, risk)
+            in_session = risk.session_start_utc <= ts_utc.hour < risk.session_end_utc
+            if in_session and not blk_vals[i] and spread <= risk.max_spread_usd:
+                half_spread = spread / 2.0
+                entry_price = opens[i] + pending_signal * (half_spread + broker.slippage_usd)
+                sizing = _compute_position_size(
+                    balance=balance,
+                    entry_price=entry_price,
+                    atr_val=pending_atr,
+                    sl_atr_mult=sl_atr_mult,
+                    broker=broker,
+                    risk=risk,
+                )
+                if sizing is not None:
+                    lots, used_margin, min_lot_override = sizing
+                    if min_lot_override:
+                        min_lot_override_count += 1
+                    tp_price = entry_price + pending_signal * tp_atr_mult * pending_atr
+                    sl_price = entry_price - pending_signal * sl_atr_mult * pending_atr
+                    position = _OpenPosition(
+                        entry_time=df.index[i],
+                        side=pending_signal,
+                        lots=lots,
                         entry_price=entry_price,
-                        atr_val=pending_atr,
-                        sl_atr_mult=sl_atr_mult,
-                        broker=broker,
-                        risk=risk,
+                        tp_price=tp_price,
+                        sl_price=sl_price,
+                        used_margin=used_margin,
+                        commission_usd=broker.commission_per_lot_usd * lots,
+                        min_lot_override=min_lot_override,
                     )
-                    if sizing is not None:
-                        lots, used_margin, min_lot_override = sizing
-                        if min_lot_override:
-                            min_lot_override_count += 1
-                        tp_price = entry_price + pending_signal * tp_atr_mult * pending_atr
-                        sl_price = entry_price - pending_signal * sl_atr_mult * pending_atr
-                        position = _OpenPosition(
-                            entry_time=df.index[i],
-                            side=pending_signal,
-                            lots=lots,
-                            entry_price=entry_price,
-                            tp_price=tp_price,
-                            sl_price=sl_price,
-                            used_margin=used_margin,
-                            commission_usd=broker.commission_per_lot_usd * lots,
-                            min_lot_override=min_lot_override,
-                        )
         pending_signal = 0
         pending_atr = np.nan
 
         # Step 2: Manage active position on bar i.
+        half_spread = _bar_spread_usd(ts_utc, broker, risk) / 2.0
         if position is not None:
             position.bars_held += 1
             worst_price = lows[i] if position.side == 1 else highs[i]
+            worst_exit_price = worst_price - position.side * (half_spread + broker.slippage_usd)
             worst_pnl = _calc_pnl(
                 position.side,
                 position.entry_price,
-                worst_price,
+                worst_exit_price,
                 position.lots,
                 broker.contract_size,
                 position.commission_usd,
@@ -267,7 +268,7 @@ def simulate_strategy(
             realized_pnl: float | None = None
 
             if margin_level_pct <= broker.stop_out_margin_pct:
-                exit_price = worst_price
+                exit_price = worst_exit_price
                 exit_reason = "stop_out"
                 new_balance = max(0.0, worst_equity)
                 realized_pnl = new_balance - balance
@@ -282,13 +283,13 @@ def simulate_strategy(
                     tp_hit = lows[i] <= position.tp_price
 
                 if sl_hit:
-                    exit_price = position.sl_price
+                    exit_price = position.sl_price - position.side * (half_spread + broker.slippage_usd)
                     exit_reason = "sl"
                 elif tp_hit:
-                    exit_price = position.tp_price
+                    exit_price = position.tp_price - position.side * half_spread
                     exit_reason = "tp"
                 elif position.bars_held >= max_holding_bars:
-                    exit_price = closes[i]
+                    exit_price = closes[i] - position.side * (half_spread + broker.slippage_usd)
                     exit_reason = "timeout"
 
                 if exit_price is not None and exit_reason is not None:
@@ -337,7 +338,16 @@ def simulate_strategy(
             daily_ret = (mtm_equity - day_start_balance) / day_start_balance
             if daily_ret <= risk.daily_loss_limit_pct:
                 if position is not None:
-                    balance = max(0.0, balance + floating_pnl)
+                    exit_price_dl = closes[i] - position.side * (half_spread + broker.slippage_usd)
+                    realized_dl = _calc_pnl(
+                        position.side,
+                        position.entry_price,
+                        exit_price_dl,
+                        position.lots,
+                        broker.contract_size,
+                        position.commission_usd,
+                    )
+                    balance = max(0.0, balance + realized_dl)
                     trades.append(
                         TradeRecord(
                             entry_time=position.entry_time,
@@ -345,8 +355,8 @@ def simulate_strategy(
                             side=position.side,
                             lots=position.lots,
                             entry_price=position.entry_price,
-                            exit_price=closes[i],
-                            pnl_usd=floating_pnl,
+                            exit_price=exit_price_dl,
+                            pnl_usd=realized_dl,
                             exit_reason="daily_loss",
                             min_lot_override=position.min_lot_override,
                         )

@@ -88,6 +88,8 @@ def test_daily_loss_limit_halts_on_floating_drawdown():
         RiskConfig(risk_per_trade_pct=0.10),
     )
     assert res.blocked_by_loss_count >= 1
+    assert len(res.trades) == 1
+    assert res.trades[0].exit_reason == "daily_loss"
 
 
 def test_backtester_enforces_session_blackout_and_metrics():
@@ -164,4 +166,59 @@ def test_backtester_timeout_insufficient_margin_and_spread_gate():
         RiskConfig(max_spread_usd=0.80),
     )
     assert len(res_spread.trades) == 0
+
+
+def test_backtester_round_trip_spread_symmetry_and_validation():
+    # Flat market timeout: entry at 2600 + 0.125 = 2600.125, exit at 2600 - 0.125 = 2599.875
+    # Round-trip spread cost = 0.25 * 0.10 * 100 = $2.50, plus $0.70 commission = -$3.20 PnL
+    df = _make_bars([
+        ("2026-10-01 10:00", 2600, 2600.1, 2599.9, 2600),
+        ("2026-10-01 10:15", 2600, 2600.1, 2599.9, 2600),
+    ])
+    sig = pd.Series([1, 0], index=df.index)
+    atr = pd.Series([10.0, 10.0], index=df.index)
+    blk = pd.Series([False, False], index=df.index)
+    broker = FinexBrokerProfile(typical_spread_usd=0.25, slippage_usd=0.0, commission_per_lot_usd=7.0)
+    res = simulate_strategy(
+        df,
+        sig,
+        atr,
+        blk,
+        1000.0,
+        broker,
+        RiskConfig(risk_per_trade_pct=0.10),
+        max_holding_bars=1,
+    )
+    assert len(res.trades) == 1
+    trade = res.trades[0]
+    assert trade.exit_reason == "timeout"
+    assert trade.entry_price == pytest.approx(2600.125)
+    assert trade.exit_price == pytest.approx(2599.875)
+    assert trade.pnl_usd == pytest.approx(-3.20)
+
+    # Limit TP pays closing half_spread without extra slippage
+    df_tp = _make_bars([
+        ("2026-10-01 10:00", 2600, 2600.1, 2599.9, 2600),
+        ("2026-10-01 10:15", 2600, 2605.0, 2599.9, 2604),
+    ])
+    broker_slip = FinexBrokerProfile(typical_spread_usd=0.20, slippage_usd=0.05, commission_per_lot_usd=0.0)
+    res_tp = simulate_strategy(
+        df_tp,
+        sig,
+        pd.Series([1.0, 1.0], index=df_tp.index),
+        blk,
+        1000.0,
+        broker_slip,
+        RiskConfig(),
+        tp_atr_mult=2.0,
+        sl_atr_mult=1.0,
+    )
+    assert res_tp.trades[0].exit_reason == "tp"
+    assert res_tp.trades[0].entry_price == pytest.approx(2600.15)
+    assert res_tp.trades[0].exit_price == pytest.approx(2602.15 - 0.10)
+
+    with pytest.raises(ValueError, match="tp_atr_mult"):
+        simulate_strategy(df, sig, atr, blk, 1000.0, broker, RiskConfig(), tp_atr_mult=0.0)
+    with pytest.raises(ValueError, match="sl_atr_mult"):
+        simulate_strategy(df, sig, atr, blk, 1000.0, broker, RiskConfig(), sl_atr_mult=-1.0)
 

@@ -97,3 +97,15 @@ def test_blackout_mask_supports_risk_config_empty_index_and_non_utc_tz(tmp_path:
     mask = build_blackout_mask(finex_idx, events, risk_config=RiskConfig())
     assert mask.index.equals(finex_idx)
     assert mask.tolist() == [True, False, True]
+
+
+def test_blackout_mask_guards_nat_loads_default_calendar_and_custom_risk_config():
+    default_events = load_news_events(None)
+    assert len(default_events) > 0
+    assert str(default_events.tz) == "UTC"
+
+    events_with_nat = pd.DatetimeIndex(["2026-08-12T12:30:00Z", pd.NaT])
+    idx_with_nat = pd.DatetimeIndex(["2026-08-12T12:35:00Z", pd.NaT, "2026-08-12T22:15:00Z"])
+    custom_risk = RiskConfig(news_blackout_minutes=10, rollover_start_utc=22, rollover_end_utc=23)
+    mask = build_blackout_mask(idx_with_nat, events_with_nat, risk_config=custom_risk)
+    assert mask.tolist() == [True, False, True]
