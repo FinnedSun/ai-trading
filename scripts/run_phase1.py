@@ -51,8 +51,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeframe",
         type=str,
         default="M15",
-        choices=["M15", "H1"],
-        help="Primary execution timeframe for --mt5-mcp (M15 or H1, default: M15).",
+        choices=["M1", "M15", "H1"],
+        help="Primary execution timeframe for --mt5-mcp (M1, M15, or H1, default: M15).",
     )
     parser.add_argument("--tp-mult", type=float, default=1.5, help="Triple-Barrier TP ATR multiplier (default: 1.5).")
     parser.add_argument("--sl-mult", type=float, default=1.0, help="Triple-Barrier SL ATR multiplier (default: 1.0).")
@@ -94,7 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         start_utc = end_utc - timedelta(days=args.days)
         dt_from = start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         dt_to = end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-        if args.timeframe == "H1":
+        if args.timeframe == "M1":
+            df_m15 = client.fetch_bars(
+                args.symbol, "M1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h1 = client.fetch_bars(
+                args.symbol, "M5", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+            df_h4 = client.fetch_bars(
+                args.symbol, "M15", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
+            )
+        elif args.timeframe == "H1":
             df_m15 = client.fetch_bars(
                 args.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours
             )

@@ -30,9 +30,10 @@ _SNAPSHOT_FEATURES = (
 
 @dataclass(frozen=True)
 class DemoBotConfig:
-    """Strategy and execution parameters for the autonomous H1 Demo runner."""
+    """Strategy and execution parameters for the autonomous Demo runner."""
 
     symbol: str = "XAUUSD"
+    timeframe: str = "H1"
     tp_atr_mult: float = 2.0
     sl_atr_mult: float = 1.0
     max_holding_bars: int = 36
@@ -185,25 +186,33 @@ def run_demo_cycle(
                 pos_utc = (pos_srv - timedelta(hours=broker.server_utc_offset_hours)).tz_localize("UTC")
             else:
                 pos_utc = pos_srv.tz_convert("UTC")
-            age_hours = (utc_now - pos_utc).total_seconds() / 3600.0
-            if age_hours >= cfg.max_holding_bars:
+            bar_minutes = 1 if cfg.timeframe == "M1" else 60
+            age_bars = (utc_now - pos_utc).total_seconds() / (60.0 * bar_minutes)
+            if age_bars >= cfg.max_holding_bars:
                 ticket = _position_ticket(pos)
                 if execute and ticket:
                     client.close_position(cfg.symbol, ticket)
-                    return _finish("CLOSE_TIMEOUT", closed_ticket=ticket, age_hours=age_hours)
+                    return _finish("CLOSE_TIMEOUT", closed_ticket=ticket, age_bars=age_bars)
         return _finish("HOLD_POSITION_OPEN", open_positions=len(open_positions))
 
-    # 4. Fetch closed H1 / H4 / D1 bars (drop forming current-hour bar)
+    # 4. Fetch closed bars for configured timeframe (drop forming current bar)
     dt_to = (utc_now + timedelta(hours=broker.server_utc_offset_hours + 1)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    dt_from = (utc_now - timedelta(days=cfg.history_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    df_h1 = client.fetch_bars(cfg.symbol, "H1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
-    df_h4 = client.fetch_bars(cfg.symbol, "H4", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
-    df_d1 = client.fetch_bars(cfg.symbol, "D1", dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
+    lookback_days = min(cfg.history_days, 5) if cfg.timeframe == "M1" else cfg.history_days
+    dt_from = (utc_now - timedelta(days=lookback_days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if cfg.timeframe == "M1":
+        p_exec, p_mid, p_high = "M1", "M5", "M15"
+        f_exec, f_mid, f_high = "1min", "5min", "15min"
+    else:
+        p_exec, p_mid, p_high = "H1", "H4", "D1"
+        f_exec, f_mid, f_high = "1h", "4h", "1D"
 
-    current_hour_utc = utc_now.floor("1h")
-    df_h1_closed = df_h1[df_h1.index < current_hour_utc]
-    df_h4_closed = df_h4[df_h4.index < utc_now.floor("4h")]
-    df_d1_closed = df_d1[df_d1.index < utc_now.floor("1D")]
+    df_exec = client.fetch_bars(cfg.symbol, p_exec, dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
+    df_mid = client.fetch_bars(cfg.symbol, p_mid, dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
+    df_high = client.fetch_bars(cfg.symbol, p_high, dt_from, dt_to, server_utc_offset_hours=broker.server_utc_offset_hours)
+
+    df_h1_closed = df_exec[df_exec.index < utc_now.floor(f_exec)]
+    df_h4_closed = df_mid[df_mid.index < utc_now.floor(f_mid)]
+    df_d1_closed = df_high[df_high.index < utc_now.floor(f_high)]
     if df_h1_closed.empty:
         return _finish("SKIP_NO_CLOSED_BARS")
 

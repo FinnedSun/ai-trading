@@ -26,7 +26,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Path to the winning Phase 1 model pickle.",
     )
     parser.add_argument("--symbol", type=str, default="XAUUSD", help="MT5 symbol (default: XAUUSD).")
+    parser.add_argument("--timeframe", type=str, default="H1", choices=["H1", "M1"], help="Execution timeframe (H1 or M1).")
+    parser.add_argument("--tp-mult", type=float, default=2.0, help="TP ATR multiplier (default: 2.0).")
+    parser.add_argument("--sl-mult", type=float, default=1.0, help="SL ATR multiplier (default: 1.0).")
+    parser.add_argument("--max-holding-bars", type=int, default=36, help="Max holding bars (default: 36).")
     parser.add_argument("--risk-per-trade", type=float, default=0.005, help="Risk per trade fraction (default: 0.005).")
+    parser.add_argument("--daily-loss-limit", type=float, default=-0.05, help="Daily loss limit fraction (default: -0.05).")
     parser.add_argument("--state-file", type=Path, default=Path("artifacts/demo_state.json"))
     parser.add_argument("--log-file", type=Path, default=Path("artifacts/demo_decisions.jsonl"))
     parser.add_argument("--db-file", type=Path, default=Path("artifacts/trading_journal.db"))
@@ -39,10 +44,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _seconds_until_next_hour(offset_seconds: int = 5) -> float:
+def _seconds_until_next_bar(timeframe: str = "H1", offset_seconds: int = 3) -> float:
     now = datetime.now(timezone.utc)
-    next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
-    return max(1.0, (next_hour - now).total_seconds() + offset_seconds)
+    if timeframe == "M1":
+        next_bar = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
+        return max(1.0, (next_bar - now).total_seconds() + min(offset_seconds, 2))
+    next_bar = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return max(1.0, (next_bar - now).total_seconds() + offset_seconds)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,8 +65,15 @@ def main(argv: list[str] | None = None) -> int:
         model = pickle.load(fh)
 
     url, token = load_mt5_mcp_env()
-    cfg = DemoBotConfig(symbol=args.symbol)
-    risk = RiskConfig(risk_per_trade_pct=args.risk_per_trade)
+    cfg = DemoBotConfig(
+        symbol=args.symbol,
+        timeframe=args.timeframe,
+        tp_atr_mult=args.tp_mult,
+        sl_atr_mult=args.sl_mult,
+        max_holding_bars=args.max_holding_bars,
+        comment=f"xauusd_lab_{args.timeframe.lower()}",
+    )
+    risk = RiskConfig(risk_per_trade_pct=args.risk_per_trade, daily_loss_limit_pct=args.daily_loss_limit)
     execute = bool(args.execute)
     journal = TradingJournal(args.db_file)
 
@@ -77,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, indent=2, default=str))
         return 0
 
-    print(f"Starting autonomous H1 loop (symbol={args.symbol}, execute={execute})...")
+    print(f"Starting autonomous {args.timeframe} loop (symbol={args.symbol}, execute={execute})...")
     while True:
         try:
             client = MT5MCPClient(url=url, token=token)
@@ -99,8 +114,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[WARN] Cycle error: {exc}", flush=True)
 
         try:
-            wait_s = _seconds_until_next_hour(offset_seconds=5)
-            print(f"Sleeping {wait_s:.0f}s until next H1 close...", flush=True)
+            wait_s = _seconds_until_next_bar(args.timeframe, offset_seconds=5)
+            print(f"Sleeping {wait_s:.0f}s until next {args.timeframe} close...", flush=True)
             time.sleep(wait_s)
         except KeyboardInterrupt:
             print("Stopped by user.")

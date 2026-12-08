@@ -258,6 +258,34 @@ def test_timeout_closes_position_using_real_mt5_field_names(tmp_path: Path):
     client.close_position.assert_called_once_with("XAUUSD", "565034608")
 
 
+def test_m1_timeframe_drops_forming_minute_bar_and_fetches_m1_m5_m15(tmp_path: Path):
+    client = _make_mock_client(
+        balance=1000.0,
+        equity=1000.0,
+        margin_free=1000.0,
+        utc_time="2026-10-01T12:05:10Z",
+        server_time="2026-10-01T14:05:10",
+    )
+    client.fetch_bars.side_effect = [
+        _make_ohlcv(120, "1min", "2026-10-01 12:05"),
+        _make_ohlcv(80, "5min", "2026-10-01 12:05"),
+        _make_ohlcv(60, "15min", "2026-10-01 12:00"),
+    ]
+    res = run_demo_cycle(
+        client=client,
+        model=_DummyModel(1),
+        cfg=DemoBotConfig(timeframe="M1", max_holding_bars=30),
+        risk=RiskConfig(risk_per_trade_pct=0.005),
+        state_path=tmp_path / "state.json",
+        log_path=tmp_path / "log.jsonl",
+        execute=False,
+    )
+    assert res["action"] == "DRY_RUN_SIGNAL"
+    assert res["closed_bar_utc"] == "2026-10-01T12:04:00+00:00"
+    periods_called = [call.args[1] for call in client.fetch_bars.call_args_list]
+    assert periods_called == ["M1", "M5", "M15"]
+
+
 def test_dry_run_handles_mcp_trading_disabled_gracefully(tmp_path: Path):
     client = _make_mock_client(balance=1000.0, equity=1000.0, margin_free=1000.0)
     client.check_market_order.side_effect = RuntimeError("Tool 'trade_check_market_order' trading is not permitted")
