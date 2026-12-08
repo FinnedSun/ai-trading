@@ -230,3 +230,31 @@ def test_ml_strategies_are_invariant_to_raw_atr_and_price_level_scaling():
         sig_base = strat.predict_signals(X_base)
         sig_scaled = strat.predict_signals(X_scaled)
         pd.testing.assert_series_equal(sig_base, sig_scaled)
+
+
+def test_meta_labeling_standalone_1d_y_train_never_emits_short_signals():
+    idx = pd.date_range("2026-10-01 00:00", periods=30, freq="15min", tz="UTC")
+    # First 5 bars emit +1 (< 10 long signals), remaining 25 bars emit -1 (short).
+    X = pd.DataFrame(
+        {
+            "ema_trend": np.where(np.arange(30) < 5, 0.01, -0.01),
+            "adx_14": 30.0,
+            "di_diff_14": np.where(np.arange(30) < 5, 10.0, -10.0),
+            "atr_14": 2.0,
+            "edge_feat": np.where(np.arange(30) % 2 == 0, 2.0, -2.0),
+        },
+        index=idx,
+    )
+    y_1d_mixed = pd.Series(np.where(np.arange(30) % 2 == 0, 1, 0), index=idx, dtype=int)
+    strat = MetaLabelingStrategy(primary=BaselineTrendStrategy(), meta_threshold=0.5)
+    strat.fit(X, y_1d_mixed)
+    preds_mixed = strat.predict_signals(X)
+    assert (preds_mixed >= 0).all()
+    assert -1 not in set(preds_mixed.unique())
+
+    y_1d_ones = pd.Series(1, index=idx, dtype=int)
+    strat_const = MetaLabelingStrategy(primary=BaselineTrendStrategy(), meta_threshold=0.5)
+    strat_const.fit(X, y_1d_ones)
+    preds_const = strat_const.predict_signals(X)
+    assert (preds_const >= 0).all()
+    assert -1 not in set(preds_const.unique())

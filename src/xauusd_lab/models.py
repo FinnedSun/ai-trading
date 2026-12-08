@@ -114,6 +114,7 @@ class _BaseBinaryMLStrategy:
         self.prob_threshold = prob_threshold
         self.pipeline = Pipeline([("scaler", StandardScaler()), ("clf", estimator)])
         self._constant_class: int | None = None
+        self._allow_short: bool = True
 
     def fit(
         self,
@@ -200,6 +201,7 @@ class MetaLabelingStrategy:
             ]
         )
         self._constant_class: int | None = None
+        self._allow_short: bool = True
 
     def fit(
         self,
@@ -224,9 +226,11 @@ class MetaLabelingStrategy:
             else:
                 y_short_series = y_long
 
+        self._allow_short = has_short_labels
         self.primary.fit(X_train, y_long, sample_weight=sample_weight)
         primary_sig = self.primary.predict_signals(X_train).reindex(X_train.index).fillna(0).astype(int)
-        X_meta = _feature_frame(X_train).assign(_primary_signal=primary_sig.astype(float))
+        primary_sig_for_fit = primary_sig if has_short_labels else primary_sig.where(primary_sig == 1, 0)
+        X_meta = _feature_frame(X_train).assign(_primary_signal=primary_sig_for_fit.astype(float))
 
         if has_short_labels:
             active_mask = primary_sig != 0
@@ -242,7 +246,7 @@ class MetaLabelingStrategy:
             X_fit = X_meta.loc[active_mask]
             y_fit = y_series.loc[active_mask].to_numpy(dtype=int)
             w_fit = weights_arr[active_mask.to_numpy()] if weights_arr is not None else None
-        elif has_short_labels and y_series.nunique() >= 2:
+        elif y_series.nunique() >= 2:
             X_fit = X_meta
             y_fit = y_series.to_numpy(dtype=int)
             w_fit = weights_arr
@@ -267,6 +271,8 @@ class MetaLabelingStrategy:
             return pd.Series(dtype=int, index=X.index)
 
         primary_sig = self.primary.predict_signals(X).reindex(X.index).fillna(0).astype(int)
+        if not self._allow_short:
+            primary_sig = primary_sig.where(primary_sig == 1, 0)
         if self._constant_class is not None:
             if self._constant_class == 1 and 1.0 >= self.meta_threshold:
                 return primary_sig
