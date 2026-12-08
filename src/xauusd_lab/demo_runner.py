@@ -235,8 +235,11 @@ def run_demo_cycle(
             margin_needed=margin_needed,
         )
 
-    check_res = client.check_market_order(cfg.symbol, side_str, lots, sl=sl_price, tp=tp_price)
     if not execute:
+        try:
+            check_res = client.check_market_order(cfg.symbol, side_str, lots, sl=sl_price, tp=tp_price)
+        except RuntimeError as exc:
+            check_res = {"warning": str(exc)}
         return _finish(
             "DRY_RUN_SIGNAL",
             closed_bar_utc=last_bar_iso,
@@ -249,6 +252,8 @@ def run_demo_cycle(
             atr_14=atr_val,
             check_result=check_res,
         )
+
+    check_res = client.check_market_order(cfg.symbol, side_str, lots, sl=sl_price, tp=tp_price)
 
     order_res = client.send_market_order(
         cfg.symbol,

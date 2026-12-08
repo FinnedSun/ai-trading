@@ -236,3 +236,19 @@ def test_forming_bar_dropped_idempotency_and_execute_flow(tmp_path: Path):
     assert res_exec["action"] == "ORDER_SENT"
     assert res_exec["side"] == "sell"
     client3.send_market_order.assert_called_once()
+
+
+def test_dry_run_handles_mcp_trading_disabled_gracefully(tmp_path: Path):
+    client = _make_mock_client(balance=1000.0, equity=1000.0, margin_free=1000.0)
+    client.check_market_order.side_effect = RuntimeError("Tool 'trade_check_market_order' trading is not permitted")
+    res = run_demo_cycle(
+        client=client,
+        model=_DummyModel(1),
+        cfg=DemoBotConfig(),
+        risk=RiskConfig(risk_per_trade_pct=0.005),
+        state_path=tmp_path / "state.json",
+        log_path=tmp_path / "log.jsonl",
+        execute=False,
+    )
+    assert res["action"] == "DRY_RUN_SIGNAL"
+    assert "warning" in res["check_result"]
