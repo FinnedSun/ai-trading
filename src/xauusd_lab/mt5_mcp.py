@@ -213,11 +213,14 @@ class MT5MCPClient:
         )
         info = {
             "server": acc.get("server", ""),
+            "account_type": str(acc.get("type", "")).lower(),
             "balance": float(acc.get("balance", 0.0)),
             "equity": float(acc.get("equity", 0.0)),
             "margin_free": float(acc.get("margin_free", 0.0)),
             "bid": bid,
             "ask": ask,
+            "digits": int(sym.get("digits", 2)),
+            "point": float(sym.get("point", 0.01)),
             "spread_usd": spread,
             "margin_001_lot": margin_val,
             "trade_stops_level": int(sym.get("trade_stops_level", 0)),
@@ -225,3 +228,52 @@ class MT5MCPClient:
             "swap_short": float(sym.get("swap_short", 0.0)),
         }
         return profile, info
+
+    def get_open_positions(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        args: dict[str, Any] = {"include_orders": False}
+        if symbol is not None:
+            args["symbol"] = symbol
+        resp = self.call_tool("get_trading_open_positions", args)
+        return list(resp.get("positions", []))
+
+    def check_market_order(
+        self,
+        symbol: str,
+        side: str,
+        volume: float,
+        sl: float | None = None,
+        tp: float | None = None,
+    ) -> dict[str, Any]:
+        args: dict[str, Any] = {"symbol": symbol, "type": side.lower(), "volume": float(volume)}
+        if sl is not None:
+            args["sl"] = float(sl)
+        if tp is not None:
+            args["tp"] = float(tp)
+        return self.call_tool("trade_check_market_order", args)
+
+    def send_market_order(
+        self,
+        symbol: str,
+        side: str,
+        volume: float,
+        sl: float | None = None,
+        tp: float | None = None,
+        comment: str = "xauusd_lab_h1",
+    ) -> dict[str, Any]:
+        args: dict[str, Any] = {
+            "symbol": symbol,
+            "type": side.lower(),
+            "volume": float(volume),
+            "comment": comment[:31],
+        }
+        if sl is not None:
+            args["sl"] = float(sl)
+        if tp is not None:
+            args["tp"] = float(tp)
+        return self.call_tool("trade_send_market_order", args)
+
+    def close_position(self, symbol: str, position_ticket: str) -> dict[str, Any]:
+        return self.call_tool(
+            "trade_close_single_position",
+            {"symbol": symbol, "position_ticket": str(position_ticket)},
+        )

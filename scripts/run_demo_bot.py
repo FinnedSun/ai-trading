@@ -1,0 +1,106 @@
+"""CLI entrypoint for Phase 2 autonomous Finex MT5 Demo trading via native MCP."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pickle
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from xauusd_lab.config import RiskConfig
+from xauusd_lab.demo_runner import DemoBotConfig, run_demo_cycle
+from xauusd_lab.mt5_mcp import MT5MCPClient, load_mt5_mcp_env
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Autonomous H1 XAU/USD Demo runner for Finex MetaTrader 5 via MT5 MCP."
+    )
+    parser.add_argument(
+        "--model",
+        type=Path,
+        default=Path("artifacts/phase1_v3/h1_20_p0485/winner_model.pkl"),
+        help="Path to the winning Phase 1 model pickle.",
+    )
+    parser.add_argument("--symbol", type=str, default="XAUUSD", help="MT5 symbol (default: XAUUSD).")
+    parser.add_argument("--risk-per-trade", type=float, default=0.005, help="Risk per trade fraction (default: 0.005).")
+    parser.add_argument("--state-file", type=Path, default=Path("artifacts/demo_state.json"))
+    parser.add_argument("--log-file", type=Path, default=Path("artifacts/demo_decisions.jsonl"))
+    mode_grp = parser.add_mutually_exclusive_group()
+    mode_grp.add_argument("--once", action="store_true", help="Run a single decision cycle and exit.")
+    mode_grp.add_argument("--loop", action="store_true", help="Run continuously on every H1 bar close.")
+    exec_grp = parser.add_mutually_exclusive_group()
+    exec_grp.add_argument("--dry-run", action="store_true", help="Simulate signals & check orders without sending.")
+    exec_grp.add_argument("--execute", action="store_true", help="Send real orders to Finex Demo MT5.")
+    return parser
+
+
+def _seconds_until_next_hour(offset_seconds: int = 5) -> float:
+    now = datetime.now(timezone.utc)
+    next_hour = now.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    return max(1.0, (next_hour - now).total_seconds() + offset_seconds)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if not args.model.exists():
+        parser.error(f"Model file not found: {args.model}")
+        return 2
+
+    with args.model.open("rb") as fh:
+        model = pickle.load(fh)
+
+    url, token = load_mt5_mcp_env()
+    cfg = DemoBotConfig(symbol=args.symbol)
+    risk = RiskConfig(risk_per_trade_pct=args.risk_per_trade)
+    execute = bool(args.execute)
+
+    if not args.loop:
+        client = MT5MCPClient(url=url, token=token)
+        result = run_demo_cycle(
+            client=client,
+            model=model,
+            cfg=cfg,
+            risk=risk,
+            state_path=args.state_file,
+            log_path=args.log_file,
+            execute=execute,
+        )
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+
+    print(f"Starting autonomous H1 loop (symbol={args.symbol}, execute={execute})...")
+    while True:
+        try:
+            client = MT5MCPClient(url=url, token=token)
+            result = run_demo_cycle(
+                client=client,
+                model=model,
+                cfg=cfg,
+                risk=risk,
+                state_path=args.state_file,
+                log_path=args.log_file,
+                execute=execute,
+            )
+            print(json.dumps(result, default=str), flush=True)
+        except KeyboardInterrupt:
+            print("Stopped by user.")
+            return 0
+        except Exception as exc:
+            print(f"[WARN] Cycle error: {exc}", flush=True)
+
+        try:
+            wait_s = _seconds_until_next_hour(offset_seconds=5)
+            print(f"Sleeping {wait_s:.0f}s until next H1 close...", flush=True)
+            time.sleep(wait_s)
+        except KeyboardInterrupt:
+            print("Stopped by user.")
+            return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
