@@ -202,7 +202,13 @@ class LightGBMStrategy(_BaseBinaryMLStrategy):
             n_estimators=100,
             learning_rate=0.05,
             num_leaves=15,
-            min_child_samples=10,
+            max_depth=4,
+            min_child_samples=15,
+            subsample=0.8,
+            subsample_freq=1,
+            colsample_bytree=0.8,
+            reg_alpha=1.0,
+            reg_lambda=2.0,
             random_state=random_state,
             verbosity=-1,
         )
@@ -219,6 +225,11 @@ class XGBoostStrategy(_BaseBinaryMLStrategy):
             n_estimators=100,
             learning_rate=0.05,
             max_depth=4,
+            min_child_weight=3,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_alpha=1.0,
+            reg_lambda=2.0,
             eval_metric="logloss",
             random_state=random_state,
             n_jobs=1,
@@ -242,7 +253,7 @@ class MetaLabelingStrategy:
         self.pipeline = Pipeline(
             [
                 ("scaler", StandardScaler()),
-                ("clf", LogisticRegression(max_iter=1000, random_state=random_state)),
+                ("clf", LogisticRegression(C=0.5, max_iter=1000, random_state=random_state)),
             ]
         )
         self._constant_class: int | None = None

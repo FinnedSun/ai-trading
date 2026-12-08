@@ -6,7 +6,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from xauusd_lab.config import load_broker_profile
+from xauusd_lab.config import RiskConfig, load_broker_profile
 from xauusd_lab.data import fetch_yfinance_fallback, load_mt5_csv
 from xauusd_lab.experiment import run_phase1_lab
 from xauusd_lab.mt5_mcp import MT5MCPClient, load_mt5_mcp_env
@@ -58,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--sl-mult", type=float, default=1.0, help="Triple-Barrier SL ATR multiplier (default: 1.0).")
     parser.add_argument("--max-holding-bars", type=int, default=24, help="Max holding bars (default: 24).")
     parser.add_argument("--prob-threshold", type=float, default=None, help="Optional ML probability threshold override.")
+    parser.add_argument("--risk-per-trade", type=float, default=0.01, help="Risk per trade fraction (default: 0.01).")
     parser.add_argument(
         "--period",
         type=str,
@@ -133,12 +134,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("Provide --mt5-mcp, --m15-csv, or --yfinance-fallback.")
         return 2
 
+    risk = RiskConfig(risk_per_trade_pct=args.risk_per_trade)
     scorecard_path = run_phase1_lab(
         df_m15=df_m15,
         df_h1=df_h1,
         df_h4=df_h4,
         output_dir=args.output_dir,
         broker=broker,
+        risk=risk,
         max_holding_bars=args.max_holding_bars,
         tp_atr_mult=args.tp_mult,
         sl_atr_mult=args.sl_mult,
